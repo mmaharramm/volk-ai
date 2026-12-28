@@ -91,14 +91,25 @@ def test_release_manifest_accepts_clean_and_rejects_private_or_local_files(tmp_p
     bad_readme = manifest.check_artifact(broken_readme)
     assert bad_readme["ok"] is False and any("README local reference missing" in p for p in bad_readme["problems"])
 
+    broken_html = tmp_path / "missing-html-shot.tar.gz"
+    with tarfile.open(broken_html, "w:gz") as tar:
+        for name in manifest.REQUIRED_SDIST:
+            data = (b'<img src="docs/demo/missing.png">\n' if name == "README.md" else b"placeholder")
+            info = tarfile.TarInfo(f"volk-0.1.0/{name}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    bad_html = manifest.check_artifact(broken_html)
+    assert bad_html["ok"] is False and any("docs/demo/missing.png" in p for p in bad_html["problems"])
+
 def test_every_local_readme_reference_exists_and_is_in_the_sdist_allowlist():
     import re
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())
     include = set(config["tool"]["hatch"]["build"]["targets"]["sdist"]["include"])
     readme = (ROOT / "README.md").read_text()
+    targets = [m.group(1).strip() for m in re.finditer(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", readme)]
+    targets += [m.group(1).strip() for m in re.finditer(r"(?:src|href)=\"([^\"]+)\"", readme, re.I)]
     refs = []
-    for match in re.finditer(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", readme):
-        target = match.group(1).strip()
+    for target in targets:
         if target.startswith(("http://", "https://", "mailto:", "#")):
             continue
         refs.append(target.split("#", 1)[0].lstrip("./"))

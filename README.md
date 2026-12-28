@@ -14,7 +14,32 @@ Excel launched encoded PowerShell on a finance workstation. An IT workstation ra
 
 ![A synthetic hunt connects Office and HTTPS evidence to a high-severity finding and rules out an approved IT patch job.](docs/demo/walkthroughs/hunt.gif)
 
-*Illustrated walkthroughs using synthetic data.* [Static diagram](docs/demo/hunt-summary.png) · [Report intake screenshot](docs/demo/screenshots/02-report.png) · [Hunt screenshot](docs/demo/screenshots/03-hunt.png) · [Agents screenshot](docs/demo/screenshots/05-agents.png)
+*Illustrated walkthroughs using synthetic data. Click any screenshot to open it at full size.*
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/demo/hunt-summary.png"><img src="docs/demo/hunt-summary.png" width="430" alt="Static hunt summary connecting Office and HTTPS evidence to a high-severity finding and ruling out an IT patch job"></a><br>
+      <sub><strong>Hunt summary</strong> — how the evidence connects to the finding</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/demo/screenshots/02-report.png"><img src="docs/demo/screenshots/02-report.png" width="430" alt="Report intake screenshot showing the collected host and time and two checks outstanding"></a><br>
+      <sub><strong>Report intake</strong> — how an observation becomes a hunt to review</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/demo/screenshots/03-hunt.png"><img src="docs/demo/screenshots/03-hunt.png" width="430" alt="Hunt screenshot showing the investigation workspace, evidence and findings"></a><br>
+      <sub><strong>Hunt workspace</strong> — evidence, findings and the case record together</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/demo/screenshots/05-agents.png"><img src="docs/demo/screenshots/05-agents.png" width="430" alt="Agents screenshot showing the planner, analyst, challenger, report writer and case question roles"></a><br>
+      <sub><strong>Agents</strong> — the five specialist roles and how they contribute</sub>
+    </td>
+  </tr>
+</table>
+
+Static reference: [hunt summary](docs/demo/hunt-summary.png), [report intake](docs/demo/screenshots/02-report.png), [hunt workspace](docs/demo/screenshots/03-hunt.png), [agents](docs/demo/screenshots/05-agents.png).
 
 ### From report to hunt
 

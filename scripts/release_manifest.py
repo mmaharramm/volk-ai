@@ -101,6 +101,7 @@ def _forbidden(name: str, kind: str = "wheel") -> str | None:
 
 
 README_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+README_HTML_REF = re.compile(r"(?:src|href)=\"([^\"]+)\"", re.I)
 
 
 def _scan_readme_links(name: str, data: bytes, names: set[str]) -> list[str]:
@@ -112,8 +113,9 @@ def _scan_readme_links(name: str, data: bytes, names: set[str]) -> list[str]:
     except UnicodeDecodeError:
         return []
     problems: list[str] = []
-    for match in README_LINK.finditer(text):
-        target = match.group(1).strip()
+    targets = [m.group(1).strip() for m in README_LINK.finditer(text)]
+    targets += [m.group(1).strip() for m in README_HTML_REF.finditer(text)]
+    for target in targets:
         if target.startswith(("http://", "https://", "mailto:", "#")):
             continue
         rel = target.split("#", 1)[0].lstrip("./")
