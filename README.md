@@ -166,6 +166,7 @@ Before any live run, know what leaves the local server:
 - **Coverage checks depend on connector capabilities, query shape and evidence.** They are information for the analyst, not proof that a question was answered.
 - **Browser coverage:** the interface is checked with automated Chromium checks and server-rendered tests; Firefox/WebKit visual and assistive-technology verification is still outstanding.
 - **Deployment:** use one application process per workspace. The active-run registry and startup recovery are process-local; health checks do not prove workspace readiness. Container, reverse-proxy and backup/restore guidance is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **Reliability and SOC operations:** background investigations run in worker threads and do not resume after a server restart; interrupted runs are marked and must be re-run. Automated alert ingestion, correlation, scheduling, persistent investigation memory, playbooks and SSO/MFA are not implemented yet; every account can view every case in a workspace.
 
 ## CLI
 

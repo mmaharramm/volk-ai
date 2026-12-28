@@ -99,10 +99,10 @@
   </section>
 
   <section class="card" id="guard">
-    <div class="card-head"><h2>Response actions</h2><span class="guard-stamp">{{ icon("shield") }} {% if guard.writes_enabled %}Response policy enabled{% else %}Read-only mode{% endif %}</span></div>
+    <div class="card-head"><h2>Response actions</h2><span class="guard-stamp">{{ icon("shield") }} {% if guard.policy_checks_enabled %}Response policy checks{% else %}Read-only mode{% endif %}</span></div>
     <div class="guard-state">
       {{ icon("lock") }}
-      <div><strong>Execution mode: {{ execution_mode.replace('_', ' ') }}</strong><p class="muted small">Write capabilities registered: <strong>{{ guard.registered_write_capabilities }}</strong>.{% if guard.writes_enabled %} Response policy checks are enabled, but this build registers no write capabilities, so response recommendations still require a human to execute them in the source platform.{% else %} Volk is running read-only. No containment action can execute; response recommendations still require a human to execute them in the source platform.{% endif %}</p></div>
+      <div><strong>Execution mode: {{ execution_mode.replace('_', ' ') }}</strong><p class="muted small">Write capabilities registered: <strong>{{ guard.registered_write_capabilities }}</strong>.{% if guard.policy_checks_enabled %} Response policy checks are enabled, but this build registers no write capabilities, so response recommendations still require a human to execute them in the source platform.{% else %} Volk is running read-only. No containment action can execute; response recommendations still require a human to execute them in the source platform.{% endif %}</p></div>
     </div>
     <h3>How this is enforced</h3>
     <ul class="clean-list small">

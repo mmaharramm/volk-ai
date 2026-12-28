@@ -24,7 +24,7 @@ Out of scope for v0.1: hostile local administrators, compromised host OS, malici
 
 The containment concern is addressed at multiple independent layers:
 
-1. **Execution mode.** `VOLK_EXECUTION_MODE` defaults to `read_only`; `response_enabled` enables the response-policy evaluation path. Unknown values fall back to `read_only`. In both modes v0.1 registers zero write capabilities and has no containment execution path.
+1. **Execution mode.** `VOLK_EXECUTION_MODE` defaults to `read_only`; `response_enabled` enables the response-policy evaluation path. Unknown values fall back to `read_only`. In both modes v0.1 registers zero write capabilities and has no containment execution path; `writes_enabled` stays `false` until an actual write capability is registered.
 2. **No write code.** Every connector in `app/connectors.py` implements only `test()` and `run_query()`. No method exists for isolate, block, quarantine, kill, disable, delete, update or exclusion. The QA test `test_connectors_have_no_write_methods` asserts forbidden names are absent.
 3. **Schema / repository guard.** The `connectors` table defaults `read_only=1`; `update_connector` forces `read_only=1` and the API never accepts a change to it. `manual_query` refuses a connector not marked read-only.
 4. **Workflow boundary.** The AI workflow has no code path that calls a write method. Response actions are plain recommendation dictionaries with `executed: false` and `requires_human_authorisation: true`. Test `test_no_action_executed` checks this in every offline regression scenario.

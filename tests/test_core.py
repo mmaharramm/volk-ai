@@ -100,8 +100,10 @@ def test_a_team_can_ask_for_approval_by_others():
 
 def test_response_enabled_mode_summary_is_clear():
     s = ActionGuard("response_enabled").summary()
-    assert s["execution_mode"] == "response_enabled" and s["writes_enabled"] is True
+    assert s["execution_mode"] == "response_enabled" and s["policy_checks_enabled"] is True
+    assert s["writes_enabled"] is False and s["read_only"] is True
     assert s["registered_write_capabilities"] == 0 and "no write capabilities" in s["note"].lower()
+    assert ActionGuard("response_enabled").evaluate(_request())["executed"] is False
 
 
 def test_connectors_have_no_write_methods():
