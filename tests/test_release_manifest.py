@@ -30,7 +30,8 @@ def test_pyproject_sdist_is_allowlisted_and_excludes_private_material():
     assert "/docs/screenshots" not in sdist["include"] and "/scripts/demo.py" not in sdist["include"]
     # Documentation is allow-listed file by file, never as a whole directory.
     docs_entries = [item for item in sdist["include"] if item.startswith("/docs/")]
-    assert docs_entries and all(item.endswith((".md", ".png", ".svg")) for item in docs_entries)
+    assert docs_entries and all(item.endswith((".md", ".png", ".svg", ".gif", ".html")) for item in docs_entries)
+    assert "/docs/demo/walkthroughs/hunt.gif" in sdist["include"] and "/docs/demo/explore.html" in sdist["include"]
     assert "/data" in sdist["exclude"]
     wheel = config["tool"]["hatch"]["build"]["targets"]["wheel"]
     assert wheel["packages"] == ["app"]
@@ -77,3 +78,30 @@ def test_release_manifest_accepts_clean_and_rejects_private_or_local_files(tmp_p
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     assert manifest.check_artifact(clean_sdist)["ok"] is True
+
+    broken_readme = tmp_path / "missing-demo.tar.gz"
+    with tarfile.open(broken_readme, "w:gz") as tar:
+        for name in manifest.REQUIRED_SDIST:
+            data = (b"![demo](docs/demo/walkthroughs/hunt.gif)\n" if name == "README.md" else b"placeholder")
+            if name == "docs/demo/walkthroughs/hunt.gif":
+                continue
+            info = tarfile.TarInfo(f"volk-0.1.0/{name}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    bad_readme = manifest.check_artifact(broken_readme)
+    assert bad_readme["ok"] is False and any("README local reference missing" in p for p in bad_readme["problems"])
+
+def test_every_local_readme_reference_exists_and_is_in_the_sdist_allowlist():
+    import re
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    include = set(config["tool"]["hatch"]["build"]["targets"]["sdist"]["include"])
+    readme = (ROOT / "README.md").read_text()
+    refs = []
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", readme):
+        target = match.group(1).strip()
+        if target.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        refs.append(target.split("#", 1)[0].lstrip("./"))
+    assert refs and all((ROOT / rel).is_file() for rel in refs)
+    missing = [rel for rel in refs if "/" + rel not in include]
+    assert not missing, missing

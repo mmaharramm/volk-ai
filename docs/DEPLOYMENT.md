@@ -2,7 +2,7 @@
 
 This guide covers running Volk as a self-hosted service: Docker Compose, a Python virtual environment, TLS reverse proxies, backups, upgrades and rollback. Read [SECURITY.md](SECURITY.md) for the trust model and hardening checklist before exposing Volk to other people.
 
-Volk runs as **one application process per workspace**. The active-run registry and startup recovery are process-local; do not run multiple replicas against the same `VOLK_DATA_DIR` and do not treat the health check as proof that a workspace is ready.
+Volk runs as **one application process per workspace**. The active-run registry and startup recovery are process-local; do not run multiple replicas against the same `VOLK_DATA_DIR` and do not treat `/healthz` as proof that a workspace is ready; use `/readyz` for workspace readiness.
 
 ## 1. Docker Compose (recommended)
 
@@ -24,7 +24,7 @@ What the Compose stack does:
 - sets `VOLK_DATA_DIR=/data`, `VOLK_BIND=0.0.0.0`, `VOLK_PORT=8765` and defaults `VOLK_EXECUTION_MODE` to `read_only` inside the container (set `VOLK_EXECUTION_MODE=response_enabled` in `.env` to enable the response-policy checks);
 - publishes the port only on host loopback (`127.0.0.1:${VOLK_PORT:-8765}:8765`) and keeps the workspace in the named volume `volk_data`;
 - passes the rest of `.env` into the container, so `VOLK_ALLOWED_HOSTS`, `VOLK_PASSWORD`, `VOLK_SECRET_KEY` and workflow budgets are configured in `.env`;
-- restarts the container unless stopped and exposes the `/healthz` health check.
+- restarts the container unless stopped and checks `/readyz` (database readiness) as its health check; `/healthz` remains the liveness endpoint.
 
 Useful commands:
 
@@ -213,7 +213,7 @@ curl -fsS http://127.0.0.1:8765/healthz
 docker compose exec volk volk version
 ```
 
-`/healthz` returns JSON with `ok`, `app`, `version` and `execution_mode` (`read_only` by default, or `response_enabled`). It shows that the process is answering; it does not prove that a data source or model works. After signing in, check the dashboard, create a local test hunt, and configure connectors one at a time using the verification steps in [CONNECTORS.md](CONNECTORS.md#verify-a-connector-before-relying-on-it).
+`/healthz` returns JSON with `ok`, `app`, `version` and `execution_mode` (`read_only` by default, or `response_enabled`). It shows that the process is answering; it does not prove that a data source or model works. `/readyz` is the readiness probe: it checks that the workspace database accepts a write lock, has the core tables and passes a quick integrity check, returning HTTP 503 with details when not ready. Keep one Volk process per workspace. After signing in, check the dashboard, create a local test hunt, and configure connectors one at a time using the verification steps in [CONNECTORS.md](CONNECTORS.md#verify-a-connector-before-relying-on-it).
 
 Example first-run checks:
 
@@ -267,6 +267,16 @@ sudo systemctl start volk
 ```
 
 Test a restore into a non-production test directory/volume before relying on the backup. If `secret.key` is lost, API keys, connector secrets and other stored credentials must be re-entered; the workspace itself can still open.
+
+### Restore drill
+
+Run a restore drill after taking a backup and after upgrades. With Volk stopped, restore the backup into an empty directory and run the drill script against it (the source may be the backup directory or the stopped live data directory):
+
+```bash
+python scripts/restore_drill.py --source /var/lib/volk --dest /tmp/volk-restore-drill
+```
+
+The script copies `volk.db` and `secret.key` into the destination, opens a temporary `Store`, checks workspace readiness (`/readyz` logic), verifies the audit hash chain and checks every case's evidence/finding seals. It exits non-zero and lists any problem; it never starts background runs or contacts data sources. Delete the drill directory afterwards (it contains case data and the encryption key).
 
 ## 6. Upgrade and rollback
 

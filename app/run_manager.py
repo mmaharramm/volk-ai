@@ -90,6 +90,54 @@ class RunManager:
             self._reserve_locked(case_id, rid, "sync", actor)
         return rid
 
+    def resume_all(self, run_ids: list[str] | None = None) -> list[str]:
+        """Start recovery workers for durable checkpoints left running by a previous process."""
+        started = []
+        for rid in run_ids if run_ids is not None else self.store.resumable_running_runs():
+            run = self.store.get_run(rid)
+            if not run or run.get("status") != "running":
+                continue
+            inp = (run.get("data") or {}).get("run_input") or {}
+            case_id = run["case_id"]
+            with self._lock:
+                if case_id in self._by_case or len(self._active) >= self._concurrency_cap():
+                    continue
+                self._reserve_locked(case_id, rid, "resume", inp.get("actor") or "local-analyst")
+            try:
+                thread = threading.Thread(
+                    target=self._resume_worker, args=(rid, case_id, inp),
+                    name=f"volk-resume-{rid}", daemon=True,
+                )
+                thread.start()
+                started.append(rid)
+            except Exception:
+                self.release(rid)
+                raise
+        return started
+
+    def _resume_worker(self, rid: str, case_id: str, inp: dict[str, Any]) -> None:
+        try:
+            self.wf.run_case(
+                case_id,
+                provider_id=inp.get("provider_id"), connector_id=inp.get("connector_id"),
+                instruction=str(inp.get("instruction") or ""), actor=str(inp.get("actor") or "local-analyst"),
+                run_id=rid, skill_ids=inp.get("skill_ids") or None, resume=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - a recovery failure must be recorded, not lost
+            try:
+                run = self.store.get_run(rid)
+                if run and run.get("status") == "running":
+                    msg = str(exc) or exc.__class__.__name__
+                    warnings = [*((run.get("data") or {}).get("warnings") or []), msg]
+                    self.store.finish_run(rid, "failed", data={**(run.get("data") or {}), "run_outcome": "error", "warnings": warnings},
+                                          usage={"run_outcome": "error"}, error=msg[:2000])
+                    self.store.add_run_event(rid, stage="run", type="run_failed", title=f"Recovered run failed: {msg[:200]}", status="failed", error=msg)
+                    self.store.audit(inp.get("actor") or "local-analyst", "workflow.run.failed", "case", case_id, {"run_id": rid, "run_outcome": "error", "error": msg[:500]})
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            self.release(rid)
+
     def release(self, run_id: str) -> None:
         with self._lock:
             entry = self._active.pop(run_id, None)

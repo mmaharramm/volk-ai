@@ -172,7 +172,15 @@ CREATE TABLE IF NOT EXISTS evidence (
     row_count INTEGER NOT NULL DEFAULT 0,
     result_hash TEXT,
     executed_at TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}'
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    has_injection_warnings INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS injection_reviews (
+    evidence_id TEXT PRIMARY KEY REFERENCES evidence(id) ON DELETE CASCADE,
+    reviewed_by TEXT NOT NULL,
+    reviewed_at TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS detections (
@@ -326,6 +334,7 @@ CREATE TABLE IF NOT EXISTS finding_rechecks (
     query_count INTEGER NOT NULL DEFAULT 0,
     evidence_ids_json TEXT NOT NULL DEFAULT '[]',
     results_json TEXT NOT NULL DEFAULT '[]',
+    recurrence_json TEXT NOT NULL DEFAULT '{}',
     note TEXT NOT NULL DEFAULT ''
 );
 
@@ -408,6 +417,7 @@ CREATE TABLE IF NOT EXISTS notify_deliveries (
     error TEXT,
     attempts INTEGER NOT NULL DEFAULT 1,
     payload_json TEXT NOT NULL DEFAULT '{}',
+    destination_hash TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     delivered_at TEXT
 );
@@ -421,6 +431,9 @@ CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, object_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_case ON evidence(case_id);
 CREATE INDEX IF NOT EXISTS idx_runs_case ON runs(case_id);
+CREATE INDEX IF NOT EXISTS idx_runs_case_started ON runs(case_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cases_status_phase ON cases(status, phase);
+CREATE INDEX IF NOT EXISTS idx_detections_status ON detections(status);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_ts ON llm_usage(ts);
 CREATE INDEX IF NOT EXISTS idx_llm_usage_case ON llm_usage(case_id);
 CREATE INDEX IF NOT EXISTS idx_case_entities_case ON case_entities(case_id);
@@ -876,6 +889,7 @@ class Store:
             self._ensure_column(conn, "findings", "triage_evidence_ids_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "findings", "handed_to", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "findings", "decided_in", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "finding_rechecks", "recurrence_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(conn, "mcp_tools", "definition_hash", "TEXT NOT NULL DEFAULT ''")
             if self._ensure_column(conn, "mcp_tools", "approved_hash", "TEXT NOT NULL DEFAULT ''"):
                 # Tools approved before hashes existed were approved as they are stored now.
@@ -884,6 +898,13 @@ class Store:
                     current = tool_hash({"name": t["name"], "description": t["description"], "inputSchema": json.loads(t["input_schema_json"] or "{}"), "annotations": json.loads(t["annotations_json"] or "{}")}, servers.get(t["server_id"]))
                     conn.execute("UPDATE mcp_tools SET definition_hash = ?, approved_hash = ? WHERE id = ?", (current, current if t["allowed"] else "", t["id"]))
             self._ensure_column(conn, "evidence", "hash_version", "INTEGER NOT NULL DEFAULT 1")
+            if self._ensure_column(conn, "evidence", "has_injection_warnings", "INTEGER NOT NULL DEFAULT 0"):
+                conn.execute(
+                    """UPDATE evidence SET has_injection_warnings = CASE WHEN json_valid(metadata_json)
+                           AND json_type(metadata_json, '$.injection_warnings') = 'array'
+                           AND json_array_length(metadata_json, '$.injection_warnings') > 0 THEN 1 ELSE 0 END"""
+                )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_injection_warnings ON evidence(has_injection_warnings)")
             self._ensure_column(conn, "audit_log", "prev_hash", "TEXT")
             new_chain = self._ensure_column(conn, "audit_log", "entry_hash", "TEXT")
             self._ensure_column(conn, "mcp_servers", "last_checked_at", "TEXT")
@@ -898,6 +919,7 @@ class Store:
             self._ensure_column(conn, "ti_providers", "password_enc", "TEXT")
             self._migrate_plaintext_headers(conn)
             self._ensure_column(conn, "notify_channels", "url_enc", "TEXT")
+            self._ensure_column(conn, "notify_deliveries", "destination_hash", "TEXT NOT NULL DEFAULT ''")
             self._migrate_plaintext_notify_urls(conn)
             # An older Volk does not know these columns and still works, because they have a default.
             self._ensure_column(conn, "users", "must_change", "INTEGER NOT NULL DEFAULT 0")
@@ -1097,33 +1119,141 @@ class Store:
                 found.setdefault(row["object_id"], str(detail.get("hash") or ""))
         return found
 
-    def list_audit(self, limit: int = 200, object_id: str | None = None, *, skip_records: bool = False) -> list[dict[str, Any]]:
-        """Latest entries. ``skip_records`` leaves out the hash records that Volk writes for itself."""
-        q = "SELECT * FROM audit_log WHERE 1 = 1"
+    @staticmethod
+    def _audit_case_clause() -> str:
+        return ("(object_id = ? OR CASE WHEN json_valid(detail_json) THEN json_extract(detail_json, '$.case_id') END = ? "
+                "OR (object_type = 'detection' AND object_id IN (SELECT id FROM detections WHERE case_id = ?)))")
+
+    def _audit_where(self, *, actor: str = "", action: str = "", case_id: str = "", object_id: str | None = None,
+                     q: str = "", skip_records: bool = False) -> tuple[str, list[Any]]:
+        conds: list[str] = []
         params: list[Any] = []
         if object_id:
-            q += " AND object_id = ?"
+            conds.append("object_id = ?")
             params.append(object_id)
+        if case_id:
+            conds.append(self._audit_case_clause())
+            params.extend([case_id, case_id, case_id])
+        if actor:
+            conds.append("lower(COALESCE(actor, '')) LIKE ? ESCAPE '\\'")
+            params.append(f"%{self._like_escape(str(actor).lower())}%")
+        if action:
+            conds.append("lower(COALESCE(action, '')) LIKE ? ESCAPE '\\'")
+            params.append(f"%{self._like_escape(str(action).lower())}%")
+        if q:
+            like = f"%{self._like_escape(str(q).lower())}%"
+            conds.append("(lower(COALESCE(actor, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(action, '')) LIKE ? ESCAPE '\\' "
+                         "OR lower(COALESCE(object_type, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(object_id, '')) LIKE ? ESCAPE '\\' "
+                         "OR lower(COALESCE(detail_json, '')) LIKE ? ESCAPE '\\')")
+            params.extend([like, like, like, like, like])
         if skip_records:
-            q += " AND action NOT IN ('evidence.recorded', 'case.sealed')"
-        q += " ORDER BY id DESC LIMIT ?"
-        params.append(int(limit))
+            conds.append("action NOT IN ('evidence.recorded', 'case.sealed')")
+        return (" WHERE " + " AND ".join(conds)) if conds else "", params
+
+    @staticmethod
+    def _audit_row_to_dict(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        d["detail"] = json.loads(d.pop("detail_json") or "{}")
+        return d
+
+    def list_audit(self, limit: int = 200, object_id: str | None = None, *, skip_records: bool = False,
+                   actor: str = "", action: str = "", case_id: str = "", q: str = "",
+                   before_id: int | None = None, after_id: int | None = None) -> list[dict[str, Any]]:
+        """Latest entries matching the filters, applied in SQL before the limit."""
+        page = self.query_audit(limit=limit, object_id=object_id, skip_records=skip_records, actor=actor, action=action,
+                                case_id=case_id, q=q, before_id=before_id, after_id=after_id)
+        return page["entries"]
+
+    def query_audit(self, limit: int = 200, *, object_id: str | None = None, skip_records: bool = False,
+                    actor: str = "", action: str = "", case_id: str = "", q: str = "",
+                    before_id: int | None = None, after_id: int | None = None) -> dict[str, Any]:
+        base_where, base_params = self._audit_where(actor=actor, action=action, case_id=case_id, object_id=object_id, q=q, skip_records=skip_records)
+        limit = max(1, int(limit or 200))
+        where, params = base_where, list(base_params)
+        if before_id is not None:
+            where += (" AND " if where else " WHERE ") + "id < ?"
+            params.append(int(before_id))
+        if after_id is not None:
+            where += (" AND " if where else " WHERE ") + "id > ?"
+            params.append(int(after_id))
         with self.connect() as conn:
-            rows = conn.execute(q, params).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["detail"] = json.loads(d.pop("detail_json") or "{}")
-            out.append(d)
-        return out
+            total = int(conn.execute(f"SELECT COUNT(*) AS n FROM audit_log{base_where}", base_params).fetchone()["n"])
+            bound = conn.execute(f"SELECT MIN(id) AS first_id, MAX(id) AS last_id FROM audit_log{base_where}", base_params).fetchone()
+            rows = conn.execute(f"SELECT * FROM audit_log{where} ORDER BY id DESC LIMIT ?", [*params, limit + 1]).fetchall()
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        entries = [self._audit_row_to_dict(r) for r in rows]
+        return {
+            "entries": entries,
+            "count": len(entries),
+            "total": total,
+            "first_id": entries[-1]["id"] if entries else None,
+            "last_id": entries[0]["id"] if entries else None,
+            "scope_first_id": bound["first_id"] if bound else None,
+            "scope_last_id": bound["last_id"] if bound else None,
+            "has_more": has_more,
+            "next_before_id": entries[-1]["id"] if has_more and entries else None,
+            "truncated": has_more,
+        }
 
     def case_audit(self, case_id: str) -> list[dict[str, Any]]:
         """Every entry about a case, its evidence, its findings and its detections, oldest first."""
         with self.connect() as conn:
             rows = conn.execute(
-                """SELECT * FROM audit_log WHERE object_id = ? OR CASE WHEN json_valid(detail_json) THEN json_extract(detail_json, '$.case_id') END = ?
-                   OR (object_type = 'detection' AND object_id IN (SELECT id FROM detections WHERE case_id = ?)) ORDER BY id""", (case_id,) * 3).fetchall()
-        return [{**{k: r[k] for k in r.keys() if k != "detail_json"}, "detail": json.loads(r["detail_json"] or "{}")} for r in rows]
+                f"""SELECT * FROM audit_log WHERE {self._audit_case_clause()} ORDER BY id""", (case_id,) * 3).fetchall()
+        return [self._audit_row_to_dict(r) for r in rows]
+
+    def audit_high_water(self) -> int:
+        with self.connect() as conn:
+            return int(conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM audit_log").fetchone()["n"] or 0)
+
+    def audit_export_scope(self, *, actor: str = "", action: str = "", case_id: str = "", q: str = "",
+                           skip_records: bool = False, from_id: int = 0, limit: int | None = None,
+                           high_water: int | None = None) -> dict[str, Any]:
+        """Capture a stable export range up to one high-water mark; appended entries belong to a later export."""
+        high_water = self.audit_high_water() if high_water is None else int(high_water)
+        base_where, base_params = self._audit_where(actor=actor, action=action, case_id=case_id, q=q, skip_records=skip_records)
+        where = (base_where + (" AND " if base_where else " WHERE ") + "id > ? AND id <= ?")
+        params = [*base_params, int(from_id), high_water]
+        with self.connect() as conn:
+            row = conn.execute(f"SELECT COUNT(*) AS n, MIN(id) AS first_id, MAX(id) AS last_id FROM audit_log{where}", params).fetchone()
+            total = int(row["n"] or 0)
+            truncated = bool(limit is not None and total > max(0, int(limit)))
+            last_id = row["last_id"]
+            if truncated:
+                last_id = conn.execute(f"SELECT id FROM audit_log{where} ORDER BY id ASC LIMIT 1 OFFSET ?",
+                                       [*params, max(0, int(limit)) - 1]).fetchone()["id"]
+        return {
+            "high_water": high_water, "total": total, "first_id": row["first_id"], "last_id": last_id,
+            "truncated": truncated, "from_id": int(from_id), "limit": limit,
+            "exported_total": min(total, int(limit)) if truncated else total,
+        }
+
+    def iter_audit(self, *, actor: str = "", action: str = "", case_id: str = "", q: str = "",
+                   skip_records: bool = False, from_id: int = 0, to_id: int | None = None,
+                   limit: int | None = None) -> Any:
+        """Yield matching entries in stable id order, captured up to ``to_id`` (or a fresh high-water mark)."""
+        high_water = self.audit_high_water() if to_id is None else int(to_id)
+        base_where, base_params = self._audit_where(actor=actor, action=action, case_id=case_id, q=q, skip_records=skip_records)
+        base_where = (base_where + (" AND " if base_where else " WHERE ") + "id > ? AND id <= ?")
+        base_params = [*base_params, int(from_id), high_water]
+        last_id, yielded = int(from_id), 0
+        while True:
+            batch_size = 1000 if limit is None else max(1, min(1000, int(limit) - yielded))
+            page_where = base_where + " AND id > ?"
+            with self.connect() as conn:
+                rows = conn.execute(f"SELECT * FROM audit_log{page_where} ORDER BY id ASC LIMIT ?",
+                                    [*base_params, last_id, batch_size]).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                yield self._audit_row_to_dict(row)
+                last_id = row["id"]
+                yielded += 1
+                if limit is not None and yielded >= int(limit):
+                    return
+            if len(rows) < batch_size:
+                break
 
     # --------------------------------------------------------------- settings
     def get_setting(self, key: str, default: Any = None) -> Any:
@@ -1622,14 +1752,22 @@ class Store:
             rows = conn.execute(q, params).fetchall()
         return [self._case_row(r, include_data=True) for r in rows]
 
-    def case_index(self, *, kind: str | None = None, status: str = "", phase: str = "", texts: bool = False) -> list[dict[str, Any]]:
+    def case_index(self, *, kind: str | None = None, status: str = "", phase: str = "", owner: str = "", texts: bool = False) -> list[dict[str, Any]]:
         """All cases with what a list needs for sorting, newest change first. ``texts`` adds the words that people search in."""
         fields = "id, title, status, owner, priority_score, created_at, updated_at"
         words = ("hypothesis", "alert_source", "description", "summary", "reported_text", "technique_ids")
         found = ", tags_json, json_extract(data_json, " + ", ".join(f"'$.{w}'" for w in words) + ") AS words" if texts else ""
-        where = {k: v for k, v in (("kind", kind), ("status", status), ("phase", phase)) if v}
+        conds: list[str] = []
+        params: list[Any] = []
+        for col, value in (("kind", kind), ("status", status), ("phase", phase)):
+            if value:
+                conds.append(f"{col} = ?")
+                params.append(value)
+        if owner:
+            conds.append("lower(COALESCE(owner, '')) = lower(?)")
+            params.append(owner)
         with self.connect() as conn:
-            rows = conn.execute(f"SELECT {fields}{found} FROM cases" + (" WHERE " + " AND ".join(f"{k} = ?" for k in where) if where else "") + " ORDER BY updated_at DESC", list(where.values())).fetchall()
+            rows = conn.execute(f"SELECT {fields}{found} FROM cases" + (" WHERE " + " AND ".join(conds) if conds else "") + " ORDER BY updated_at DESC", params).fetchall()
         out = [dict(r) for r in rows]
         for r in out if texts else []:
             listed = lambda x: " ".join(map(str, x)) if isinstance(x, list) else x  # noqa: E731
@@ -1879,8 +2017,32 @@ class Store:
             row = conn.execute("SELECT 1 FROM run_cancellations WHERE run_id = ?", (run_id,)).fetchone()
         return bool(row)
 
-    def mark_interrupted_runs(self) -> list[str]:
-        """Mark runs left in 'running' by a previous process as interrupted."""
+    def update_run_data(self, run_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_run(run_id)
+        if not existing:
+            return None
+        merged = {**(existing.get("data") or {}), **patch}
+        with self.connect() as conn:
+            conn.execute("UPDATE runs SET data_json = ? WHERE id = ?", (json.dumps(merged, default=str), run_id))
+        return self.get_run(run_id)
+
+    def resumable_running_runs(self) -> list[str]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT id, data_json FROM runs WHERE status = 'running'").fetchall()
+        out = []
+        for row in rows:
+            try:
+                data = json.loads(row["data_json"] or "{}")
+            except ValueError:
+                continue
+            checkpoint = data.get("checkpoint") if isinstance(data, dict) else None
+            if isinstance(data, dict) and isinstance(data.get("run_input"), dict) and isinstance(checkpoint, dict) and checkpoint.get("stage"):
+                out.append(row["id"])
+        return out
+
+    def mark_interrupted_runs(self, exclude: set[str] | None = None) -> list[str]:
+        """Mark runs left in 'running' by a previous process as interrupted. Resumable runs are kept for recovery."""
+        exclude = exclude or set()
         now = utcnow()
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM runs WHERE status = 'running'").fetchall()
@@ -1888,6 +2050,8 @@ class Store:
             cases: list[str] = []
             for r in rows:
                 rid = r["id"]
+                if rid in exclude:
+                    continue
                 ids.append(rid)
                 data = json.loads(r["data_json"] or "{}")
                 data["run_outcome"] = "interrupted"
@@ -1937,12 +2101,12 @@ class Store:
             self._refuse_closed(conn, case_id)
             conn.execute(
                 """INSERT INTO evidence(id, case_id, run_id, kind, title, source, query_text, query_language, params_json,
-                       summary, rows_json, row_count, result_hash, executed_at, metadata_json, hash_version)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,2)""",
+                       summary, rows_json, row_count, result_hash, executed_at, metadata_json, hash_version, has_injection_warnings)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     eid, case_id, run_id, kind, title, source, query_text, query_language,
                     json.dumps(params or {}, default=str), summary, json.dumps(rows, default=str),
-                    int(row_count), rhash, now, json.dumps(meta, default=str),
+                    int(row_count), rhash, now, json.dumps(meta, default=str), 2, 1 if meta.get("injection_warnings") else 0,
                 ),
             )
             if copy_of is None:
@@ -1959,6 +2123,23 @@ class Store:
             conn.execute("INSERT INTO late_results(id, case_id, at, by, payload_json) VALUES (?,?,?,?,?)", (lid, case_id, utcnow(), actor, raw))
         self.audit(actor, "result.late", "case", case_id, {"id": lid, "hash": hash_value(json.loads(raw))})
         return lid
+
+    def get_injection_review(self, evidence_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM injection_reviews WHERE evidence_id = ?", (evidence_id,)).fetchone()
+        return dict(row) if row else None
+
+    def review_injection_warning(self, evidence_id: str, actor: str, note: str = "") -> dict[str, Any] | None:
+        now = utcnow()
+        with self.connect() as conn:
+            if not conn.execute("SELECT 1 FROM evidence WHERE id = ?", (evidence_id,)).fetchone():
+                return None
+            conn.execute(
+                "INSERT OR IGNORE INTO injection_reviews(evidence_id, reviewed_by, reviewed_at, note) VALUES (?,?,?,?)",
+                (evidence_id, actor, now, note[:500]),
+            )
+            row = conn.execute("SELECT * FROM injection_reviews WHERE evidence_id = ?", (evidence_id,)).fetchone()
+        return dict(row) if row else None
 
     def late_result_hashes(self, case_id: str) -> dict[str, str]:
         with self.connect() as conn:
@@ -2010,6 +2191,22 @@ class Store:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM evidence WHERE id = ?", (evidence_id,)).fetchone()
         return self._evidence_row(row) if row else None
+
+    def find_run_evidence(self, run_id: str, run_key: str) -> dict[str, Any] | None:
+        """Evidence already stored for one idempotency key of a run (used when a run is resumed after a restart)."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """SELECT * FROM evidence WHERE run_id = ? AND CASE WHEN json_valid(params_json)
+                       THEN json_extract(params_json, '$._run_key') END = ? ORDER BY rowid LIMIT 1""",
+                (run_id, run_key),
+            ).fetchone()
+        return self._evidence_row(row) if row else None
+
+    def list_run_evidence(self, run_id: str) -> list[dict[str, Any]]:
+        """Evidence this run stored, in insertion order (for durable run resume)."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM evidence WHERE run_id = ? ORDER BY rowid", (run_id,)).fetchall()
+        return [self._evidence_row(r) for r in rows]
 
     def evidence_ids(self, case_id: str) -> list[str]:
         with self.connect() as conn:
@@ -2082,8 +2279,17 @@ class Store:
     def page_detections(self, *, status: str = "", kind: str = "", q: str = "", case_id: str = "", page: int = 1, page_size: int = 50, rules: bool = False) -> dict[str, Any]:
         """Detections of all cases, newest change first. The rule text comes only when asked for, because it is long."""
         page, page_size = max(1, page), max(1, min(page_size, 200))
-        wanted = [(sql, value) for sql, value in (("d.status = ?", status), ("d.type = ?", kind), ("d.case_id = ?", case_id)) if value]
-        conds, params = [x[0] for x in wanted], [x[1] for x in wanted]
+        conds: list[str] = []
+        params: list[Any] = []
+        if status == "awaiting_review":
+            conds.append("d.status IN ('draft', 'in_review')")
+        elif status:
+            conds.append("d.status = ?")
+            params.append(status)
+        for sql, value in (("d.type = ?", kind), ("d.case_id = ?", case_id)):
+            if value:
+                conds.append(sql)
+                params.append(value)
         if q:
             like = f"%{self._like_escape(q.lower())}%"
             conds.append("(lower(d.title) LIKE ? ESCAPE '\\' OR lower(COALESCE(d.summary, '')) LIKE ? ESCAPE '\\' OR lower(COALESCE(c.title, '')) LIKE ? ESCAPE '\\')")
@@ -2370,20 +2576,21 @@ class Store:
         d = dict(row)
         d["evidence_ids"] = json.loads(d.pop("evidence_ids_json", None) or "[]")
         d["results"] = json.loads(d.pop("results_json", None) or "[]")
+        d["recurrence"] = json.loads(d.pop("recurrence_json", None) or "{}")
         return d
 
     def add_finding_recheck(self, finding_id: str, case_id: str, *, verdict: str, time_range: str,
                             query_count: int, evidence_ids: list[str], results: list[dict[str, Any]],
-                            actor: str, note: str = "") -> dict[str, Any]:
+                            actor: str, note: str = "", recurrence: dict[str, Any] | None = None) -> dict[str, Any]:
         rid = new_id("RCK", 8)
         now = utcnow()
         with self.connect() as conn:
             conn.execute(
                 """INSERT INTO finding_rechecks(id, finding_id, case_id, ts, actor, time_range, verdict, query_count,
-                       evidence_ids_json, results_json, note)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                       evidence_ids_json, results_json, recurrence_json, note)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (rid, finding_id, case_id, now, actor, time_range, verdict, int(query_count),
-                 json.dumps(evidence_ids), json.dumps(results, default=str), note[:1000]),
+                 json.dumps(evidence_ids), json.dumps(results, default=str), json.dumps(recurrence or {}, default=str), note[:1000]),
             )
             row = conn.execute("SELECT * FROM finding_rechecks WHERE id = ?", (rid,)).fetchone()
         return self._recheck_row(row)
@@ -3193,12 +3400,12 @@ class Store:
         with self.connect() as conn:
             conn.execute(
                 """INSERT INTO notify_deliveries(id, channel_id, channel_name, event, case_id, status, http_status, error,
-                       attempts, payload_json, created_at, delivered_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       attempts, payload_json, destination_hash, created_at, delivered_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (did, data.get("channel_id"), data.get("channel_name") or "", data.get("event") or "",
                  data.get("case_id"), data.get("status") or "pending", data.get("http_status"), data.get("error"),
-                 int(data.get("attempts") or 1), json.dumps(data.get("payload") or {}, default=str), now,
-                 data.get("delivered_at")),
+                 int(data.get("attempts") or 1), json.dumps(data.get("payload") or {}, default=str),
+                 str(data.get("destination_hash") or ""), now, data.get("delivered_at")),
             )
         return self.get_notify_delivery(did)  # type: ignore[return-value]
 

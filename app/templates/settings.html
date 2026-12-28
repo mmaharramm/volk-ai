@@ -112,6 +112,26 @@
       <li><strong>Response plans are labelled.</strong> Every action carries <code>executed: false</code> and <code>requires_human_authorisation: true</code>.</li>
     </ul>
     <a class="btn btn-sm" href="/methodology#roe">Read rules of engagement</a>
+    <details class="more" id="policyPreview">
+      <summary>Preview a policy decision (nothing is executed)</summary>
+      <p class="muted small">This runs the deny-by-default policy check for a hypothetical request and shows its reasons. It does not create a request, an approval or an execution. No write capability is registered in this build.</p>
+      <form id="guardPreviewForm" class="stack">
+        <div class="field-grid">
+          <label class="field"><span>Action</span><select name="action">{% for k in guard.supported_actions %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select></label>
+          <label class="field"><span>Target type</span><select name="target_type"><option value="host">host</option><option value="user">user</option><option value="file">file</option><option value="process">process</option><option value="hash">hash</option><option value="domain">domain</option><option value="ip">ip</option><option value="policy">policy</option></select></label>
+          <label class="field"><span>Target value</span><input name="target_value" maxlength="500" autocomplete="off" placeholder="FIN-WS-014"></label>
+          <label class="field"><span>Case ID <small>(optional)</small></span><input name="case_id" maxlength="100" autocomplete="off" placeholder="HUNT-..."></label>
+        </div>
+        <label class="field"><span>Reason</span><input name="reason" maxlength="500" autocomplete="off" placeholder="Why this action would be requested"></label>
+        <label class="field"><span>Rollback note</span><input name="rollback_note" maxlength="500" autocomplete="off" placeholder="How it would be reversed"></label>
+        <div class="check-grid">
+          <label class="check-line"><input type="checkbox" name="target_in_evidence"><span>Hypothetically, the target is in the case evidence</span></label>
+          <label class="check-line"><input type="checkbox" name="dry_run_completed"><span>Hypothetically, dry-run validation is complete</span></label>
+        </div>
+        <div class="form-actions form-actions-start"><button class="btn btn-sm" type="submit">Preview decision</button></div>
+      </form>
+      <div id="guardPreviewResult" role="status"></div>
+    </details>
     {% set policy = guard.policy.approval %}
     <h3 id="approval">Who approves a response action</h3>
     <p class="muted small" id="approvalState">{% if policy.mode == 'one_person' %}One person approves a response action alone, including their own request.{% else %}{{ policy.approvals }} approval{{ 's' if policy.approvals != 1 else '' }} from other people with the role {{ policy.roles|join(' or ') }} {{ 'are' if policy.approvals != 1 else 'is' }} required.{% endif %} The AI cannot approve. No response action can run in v0.1.</p>
@@ -217,6 +237,20 @@
     const areas = Array.from(access.querySelectorAll('[name=everybody_may]:checked')).map(x => x.value);
     try { await Volk.api('/api/settings', 'POST', { everybody_may: areas }); okA.hidden = false; Volk.toast('Permissions saved.', 'ok'); }
     catch (ex) { errA.textContent = ex.message; errA.hidden = false; }
+  });
+  const preview = document.getElementById('guardPreviewForm');
+  if (preview) preview.addEventListener('submit', async (e) => {
+    e.preventDefault(); const out = document.getElementById('guardPreviewResult');
+    const fd = new FormData(preview);
+    try {
+      const r = await Volk.api('/api/guard/preview', 'POST', {
+        action: fd.get('action'), target_type: fd.get('target_type'), target_value: fd.get('target_value') || '',
+        case_id: fd.get('case_id') || '', reason: fd.get('reason') || '', rollback_note: fd.get('rollback_note') || '',
+        target_in_evidence: fd.get('target_in_evidence') !== null, dry_run_completed: fd.get('dry_run_completed') !== null,
+      });
+      const d = r.decision || {};
+      out.innerHTML = '<div class="alert ' + (d.allowed ? 'alert-success' : 'alert-warning') + '"><strong>' + (d.allowed ? 'All policy gates would pass for manual execution' : 'Denied: ' + Volk.esc(d.stage || 'policy') + '') + '</strong> ' + Volk.esc(d.reason || '') + ' <em>Nothing was executed or approved (executed: false).</em></div>';
+    } catch (ex) { out.innerHTML = '<div class="alert alert-danger">' + Volk.esc(ex.message) + '</div>'; }
   });
   const approval = document.getElementById('approvalForm');
   if (approval) {

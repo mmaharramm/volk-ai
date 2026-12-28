@@ -60,7 +60,7 @@ def test_nothing_answers_before_the_first_account(app):
     c = browser(app)
     for path in every_get(app):
         r = c.get(re.sub(r"\{[^}]+\}", "1", path))
-        if path in ("/setup", "/healthz"):
+        if path in ("/setup", "/healthz", "/readyz"):
             assert r.status_code == 200, path
         elif path.startswith("/api/"):
             assert r.status_code == 401 and r.json()["code"] == "setup", path
@@ -75,7 +75,7 @@ def test_nothing_answers_without_a_session(app, admin):
         r = c.get(re.sub(r"\{[^}]+\}", "1", path))
         if path.startswith("/api/"):
             assert r.status_code == 401 and r.json()["code"] == "sign_in", path
-        elif path not in ("/login", "/healthz"):
+        elif path not in ("/login", "/healthz", "/readyz"):
             assert r.status_code == 303 and (r.headers["location"].startswith("/login") or path == "/setup"), path
 
 

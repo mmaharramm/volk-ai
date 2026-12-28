@@ -442,6 +442,13 @@ class Workflow:
             state["warnings"].append(f"Planned query skipped (empty): {q.get('title')}")
             return None
         q_title = _as_str(q.get("title")) or "Read-only query"
+        q_key = f"query:{q.get('id') or q_title}:{q.get('round') or 1}"
+        if existing := self.store.find_run_evidence(run_id, q_key):
+            q["evidence_id"] = existing["id"]
+            q["row_count"] = existing["row_count"]
+            q["status"] = "completed" if (existing.get("metadata") or {}).get("complete", True) else "incomplete"
+            state["counters"]["queries"] = int(state["counters"].get("queries") or 0) + 1
+            return existing
         self._emit(run_id, "collect", "query_started", f"Query: {q_title}", "running")
         decision = check_query(query, language=(connector or {}).get("query_language") or (connector or {}).get("kind"), constraints=self._constraints(case))
         if not decision["allowed"]:
@@ -471,7 +478,7 @@ class Workflow:
         effective_window = self._effective_window(res, requested_window)
         ev = self.store.add_evidence(
             case["id"], kind="query", title=_as_str(q.get("title")) or "Read-only query", source=connector.get("name") or connector.get("kind"),
-            query_text=query, query_language=language, params={"time_range": time_range, "limit": budget["max_rows"], "hypothesis_id": q.get("hypothesis_id")},
+            query_text=query, query_language=language, params={"time_range": time_range, "limit": budget["max_rows"], "hypothesis_id": q.get("hypothesis_id"), "_run_key": q_key},
             summary=self._query_summary(res.rows, res.row_count, res.truncated) + assurance.result_note(res, query), rows=res.rows, row_count=res.row_count,
             metadata={"connector_id": connector.get("id"), "connector_kind": connector.get("kind"), "source_identity": source_identity(connector), "truncated": res.truncated, "api": res.metadata, "duration_ms": int((time.time() - started) * 1000),
                       "requested_window": requested_window, "effective_window": effective_window, "query_started_at": self._iso(query_started), "query_finished_at": self._iso(query_finished),
@@ -679,13 +686,19 @@ class Workflow:
         self._emit(run_id, "collect", "sources_checked", f"Log sources confirmed for {good} of {len(out)} queries", "completed" if good == len(out) else "partial")
         return out
 
-    def _execute_mcp(self, case: dict[str, Any], run_id: str, req: dict[str, Any], budget: dict[str, Any], state: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    def _execute_mcp(self, case: dict[str, Any], run_id: str, req: dict[str, Any], budget: dict[str, Any], state: dict[str, Any],
+                     *, run_key: str | None = None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         self._check_cancel(run_id)
         self._remaining_seconds(state)
+        tool_name = _as_str(req.get("tool"))
+        run_key = run_key or "mcp:" + json.dumps({"tool": tool_name, "arguments": _dict(req.get("arguments"))}, sort_keys=True, default=str)
+        if existing := self.store.find_run_evidence(run_id, run_key):
+            payload = (existing.get("rows") or [None])[0]
+            state["counters"]["mcp_calls"] = int(state["counters"].get("mcp_calls") or 0) + 1
+            return payload, existing
         if state["counters"]["mcp_calls"] >= budget["max_mcp_calls"]:
             state["warnings"].append("MCP call budget reached; skipped a requested tool call.")
             return None, None
-        tool_name = _as_str(req.get("tool"))
         offers = self._allowed_mcp()
         allowed = {t["name"]: t for t in offers}
         if sum(t["name"] == tool_name for t in offers) > 1:
@@ -739,7 +752,8 @@ class Workflow:
         ev = self.store.add_evidence(
             case["id"], kind="mcp", title=f"MCP · {server['name']} · {tool_name}", source=f"mcp:{server['name']}",
             summary=f"Read-only MCP tool '{tool_name}' returned {'an error' if res.get('is_error') else 'a result'}.",
-            rows=[result_payload], row_count=1, metadata={"server_id": server["id"], "tool": tool_name, "arguments": args, "read_only": True}, run_id=run_id,
+            rows=[result_payload], row_count=1, params={"_run_key": run_key},
+            metadata={"server_id": server["id"], "tool": tool_name, "arguments": args, "read_only": True}, run_id=run_id,
         )
         if res.get("is_error"):
             self._emit(run_id, "collect", "mcp_failed", f"MCP tool returned an error: {tool_name}", "failed", evidence_id=ev["id"], error="Tool returned is_error=true")
@@ -773,29 +787,39 @@ class Workflow:
                 if not may_send_automatically(value, allow_domains=allow_domains):
                     withheld.add(value.lower())
                     continue
-                if state["counters"]["intel_lookups"] >= budget["max_intel_lookups"]:
-                    break
-                state["counters"]["intel_lookups"] += 1
                 provider_name = p.get("name") or p["kind"]
-                try:
-                    cached = self.store.get_intel_cache(provider_name, value)
-                    if cached is not None:
-                        result = dict(cached, cached=True)
-                    else:
-                        result = TIProvider(p).lookup(value, ind.get("type"))
-                        self.store.set_intel_cache(provider_name, value, result)
+                run_key = f"intel:{value.lower()}:{provider_name}"
+                existing = self.store.find_run_evidence(run_id, run_key)
+                if existing:
+                    stored_rows = existing.get("rows") or []
+                    result = dict(stored_rows[0]) if stored_rows and isinstance(stored_rows[0], dict) else {"indicator": value}
                     result["provider"] = provider_name
                     result["indicator_type"] = result.get("indicator_type") or ind.get("type")
-                except TIError as exc:
-                    state["warnings"].append(f"Threat intel lookup failed ({value} via {provider_name}): {exc}")
-                    self._emit(run_id, "collect", "intel_failed", f"Threat-intel lookup failed: {value} via {provider_name}", "failed", error=str(exc))
-                    continue
-                ev = self.store.add_evidence(
-                    case["id"], kind="intel", title=f"TI · {value} · {provider_name}", source=provider_name,
-                    summary=(result.get("summary") or "")[:1500], rows=[result], row_count=1,
-                    metadata={"indicator": value, "indicator_type": result.get("indicator_type"), "verdict": result.get("verdict"), "score": result.get("score")}, run_id=run_id,
-                )
-                self._emit(run_id, "collect", "intel_completed", f"Threat-intel lookup: {value} via {provider_name}", "completed", evidence_id=ev["id"])
+                    ev = existing
+                    state["counters"]["intel_lookups"] = int(state["counters"].get("intel_lookups") or 0) + 1
+                else:
+                    if state["counters"]["intel_lookups"] >= budget["max_intel_lookups"]:
+                        break
+                    state["counters"]["intel_lookups"] += 1
+                    try:
+                        cached = self.store.get_intel_cache(provider_name, value)
+                        if cached is not None:
+                            result = dict(cached, cached=True)
+                        else:
+                            result = TIProvider(p).lookup(value, ind.get("type"))
+                            self.store.set_intel_cache(provider_name, value, result)
+                        result["provider"] = provider_name
+                        result["indicator_type"] = result.get("indicator_type") or ind.get("type")
+                    except TIError as exc:
+                        state["warnings"].append(f"Threat intel lookup failed ({value} via {provider_name}): {exc}")
+                        self._emit(run_id, "collect", "intel_failed", f"Threat-intel lookup failed: {value} via {provider_name}", "failed", error=str(exc))
+                        continue
+                    ev = self.store.add_evidence(
+                        case["id"], kind="intel", title=f"TI · {value} · {provider_name}", source=provider_name,
+                        summary=(result.get("summary") or "")[:1500], rows=[result], row_count=1, params={"_run_key": run_key},
+                        metadata={"indicator": value, "indicator_type": result.get("indicator_type"), "verdict": result.get("verdict"), "score": result.get("score")}, run_id=run_id,
+                    )
+                    self._emit(run_id, "collect", "intel_completed", f"Threat-intel lookup: {value} via {provider_name}", "completed", evidence_id=ev["id"])
                 rec = {
                     "indicator": result.get("indicator", value), "indicator_type": result.get("indicator_type"), "provider": provider_name,
                     "verdict": result.get("verdict"), "score": result.get("score"), "tags": result.get("tags") or [],
@@ -1248,9 +1272,48 @@ class Workflow:
         }
 
     # -------------------------------------------------------------------- run
+    def _checkpoint_run(self, rid: str, stage: str, *, state: dict[str, Any] | None = None, elapsed: float | None = None,
+                        **fields: Any) -> None:
+        """Persist durable progress for a run so a fresh process can resume it."""
+        run = self.store.get_run(rid)
+        if not run:
+            return
+        existing = ((run.get("data") or {}).get("checkpoint") or {})
+        checkpoint = dict(existing) if isinstance(existing, dict) else {}
+        checkpoint.update(fields)
+        checkpoint["stage"] = stage
+        if state is not None:
+            checkpoint["state"] = self._state_snapshot(state)
+        if elapsed is not None:
+            checkpoint["elapsed"] = max(0.0, float(elapsed))
+        self.store.update_run_data(rid, {"checkpoint": checkpoint})
+
+    @staticmethod
+    def _state_snapshot(state: dict[str, Any]) -> dict[str, Any]:
+        keys = ("counters", "warnings", "steps", "query_errors", "usage", "doubts", "token_totals", "token_calls", "budget")
+        return {k: copy.deepcopy(state.get(k)) for k in keys if k in state}
+
+    @staticmethod
+    def _state_from_checkpoint(checkpoint: dict[str, Any], budget: dict[str, Any], rid: str) -> dict[str, Any]:
+        saved = checkpoint.get("state") if isinstance(checkpoint.get("state"), dict) else {}
+        state: dict[str, Any] = {
+            "counters": {"queries": 0, "mcp_calls": 0, "intel_lookups": 0, "model_calls": 0, "source_probes": 0, "source_test_queries": 0},
+            "warnings": [], "steps": [], "query_errors": [], "usage": {}, "doubts": [],
+            "token_totals": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+            "token_calls": [], "budget": dict(budget), "started": time.time(), "run_id": rid,
+        }
+        for key in ("counters", "warnings", "steps", "query_errors", "usage", "doubts", "token_totals", "token_calls"):
+            if key in saved:
+                state[key] = copy.deepcopy(saved[key])
+        if isinstance(saved.get("budget"), dict):
+            state["budget"] = {**state["budget"], **saved["budget"]}
+        # Time spent down between the last checkpoint and restart does not count against the run limit.
+        state["started"] = time.time() - max(0.0, float(checkpoint.get("elapsed") or 0.0))
+        return state
+
     def run_case(self, case_id: str, *, provider_id: int | None = None, connector_id: int | None = None,
                  instruction: str = "", actor: str = "local-analyst", run_id: str | None = None,
-                 skill_ids: list[str] | None = None) -> dict[str, Any]:
+                 skill_ids: list[str] | None = None, resume: bool = False) -> dict[str, Any]:
         case = self.store.get_case(case_id)
         if not case:
             raise WorkflowError("Case not found.")
@@ -1262,31 +1325,62 @@ class Workflow:
         provider = self._select_provider(provider_id)
         connector = self._select_connector(case, connector_id)
         budget = dict(settings.default_budget)
-        run = self.store.create_run(case_id, provider, run_id=run_id)
-        rid = run["id"]
-        state: dict[str, Any] = {
-            "counters": {"queries": 0, "mcp_calls": 0, "intel_lookups": 0, "model_calls": 0, "source_probes": 0, "source_test_queries": 0},
-            "warnings": [], "steps": [], "query_errors": [], "usage": {}, "doubts": [],
-            "token_totals": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
-            "token_calls": [], "budget": budget, "started": time.time(), "run_id": rid,
-        }
+        existing_run = self.store.get_run(run_id) if (resume and run_id) else None
+        if resume and not existing_run:
+            raise WorkflowError("Run not found.")
+        fresh = existing_run is None
+        if existing_run:
+            run = existing_run
+            rid = run["id"]
+            checkpoint = (run.get("data") or {}).get("checkpoint") or {}
+            if not isinstance(checkpoint, dict) or not checkpoint.get("stage"):
+                raise WorkflowError("This run has no saved checkpoint to resume from.")
+            state = self._state_from_checkpoint(checkpoint, budget, rid)
+            resume_stage = str(checkpoint.get("stage") or "")
+            saved_input = ((run.get("data") or {}).get("run_input") or {})
+            if not skill_ids and saved_input.get("skill_ids"):
+                skill_ids = saved_input.get("skill_ids")
+        else:
+            run = self.store.create_run(case_id, provider, run_id=run_id)
+            rid = run["id"]
+            checkpoint = {}
+            resume_stage = "started"
+            state = {
+                "counters": {"queries": 0, "mcp_calls": 0, "intel_lookups": 0, "model_calls": 0, "source_probes": 0, "source_test_queries": 0},
+                "warnings": [], "steps": [], "query_errors": [], "usage": {}, "doubts": [],
+                "token_totals": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                "token_calls": [], "budget": budget, "started": time.time(), "run_id": rid,
+            }
         started = state["started"]
-        self._audit(actor, "workflow.run.started", "case", case_id, {"run_id": rid, "provider": provider.get("name"), "provider_kind": provider["kind"], "connector_id": (connector or {}).get("id"), "prompt_version": PROMPT_VERSION})
-        self._emit(rid, "run", "run_started", "Run started", "running", data={"provider": provider.get("name"), "provider_kind": provider["kind"]})
+        if fresh:
+            self._audit(actor, "workflow.run.started", "case", case_id, {"run_id": rid, "provider": provider.get("name"), "provider_kind": provider["kind"], "connector_id": (connector or {}).get("id"), "prompt_version": PROMPT_VERSION})
+            self._emit(rid, "run", "run_started", "Run started", "running", data={"provider": provider.get("name"), "provider_kind": provider["kind"]})
+            self.store.update_run_data(rid, {"run_input": {
+                "provider_id": provider.get("id"), "connector_id": (connector or {}).get("id"),
+                "instruction": instruction, "actor": actor, "skill_ids": list(skill_ids) if skill_ids else None,
+            }})
+            self._checkpoint_run(rid, "started", state=state, elapsed=0)
+        else:
+            self._emit(rid, "run", "run_resumed", f"Run resumed after restart ({resume_stage})", "running")
+            self._audit(actor, "workflow.run.resumed", "case", case_id, {"run_id": rid, "stage": resume_stage})
         data: dict[str, Any] = dict(case.get("data") or {})
         challenge_failed = False
         # Until the run ends, nobody may read the older result as the current one.
-        data["last_run_outcome"] = "running"
-        self.store.update_case(case_id, data_patch={"last_run_outcome": "running"})
+        if data.get("last_run_outcome") != "running":
+            data["last_run_outcome"] = "running"
+            self.store.update_case(case_id, data_patch={"last_run_outcome": "running"})
         base = copy.deepcopy(data)
         question, began = assurance.question_of(data), utcnow()
-        try:
-            chosen = skills.choose(self.store, data, connector, selected_ids=skill_ids)  # a copy: later changes to a skill do not reach this run
-        except skills.SkillError as exc:
-            self.store.finish_run(rid, "failed", data={"run_outcome": "error", "warnings": [str(exc)]}, usage={"run_outcome": "error"}, error=str(exc)[:2000])
-            raise WorkflowError(str(exc)) from exc
-        if skill_ids:
-            self._audit(actor, "workflow.skills.selected", "case", case_id, {"run_id": rid, "skill_ids": [s["id"] for s in chosen["used"]]})
+        phase = case["phase"]
+        chosen: dict[str, Any] = {"used": list((data.get("skills") or {}).get("used") or [])}
+        if resume_stage == "started":
+            try:
+                chosen = skills.choose(self.store, data, connector, selected_ids=skill_ids)  # a copy: later changes to a skill do not reach this run
+            except skills.SkillError as exc:
+                self.store.finish_run(rid, "failed", data={"run_outcome": "error", "warnings": [str(exc)]}, usage={"run_outcome": "error"}, error=str(exc)[:2000])
+                raise WorkflowError(str(exc)) from exc
+            if skill_ids:
+                self._audit(actor, "workflow.skills.selected", "case", case_id, {"run_id": rid, "skill_ids": [s["id"] for s in chosen["used"]]})
         try:
             self._check_cancel(rid)
             allowed_mcp = self._allowed_mcp()
@@ -1311,360 +1405,462 @@ class Workflow:
             use_case["data"] = prompt_data
 
             # ---------------------------------------------------------- 1. plan
-            t0 = time.time()
-            self._emit(rid, "plan", "plan_started", "Planning hypotheses and read-only queries", "running")
-            user = build_plan_prompt(use_case, kind=kind, connector=connector, allowed_mcp_tools=allowed_mcp, prompt_extra=instruction, skills=chosen["used"])
-            self._check_token_budget(state)
-            with agent_activity.working("planner", f"{rid}:plan"):
-                raw_plan, plan_usage = self._llm_json(provider, SYSTEM_GUARDRAILS, user, state=state)
-            raw_plan_text = plan_usage.pop("_response_text", "")
-            self._record_model_usage(case_id, rid, provider, "plan", plan_usage, state)
-            self._maybe_record_llm(case_id, rid, provider, "plan", SYSTEM_GUARDRAILS, user, raw_plan_text, plan_usage)
-            if not _plan_usable(raw_plan):
-                raise ModelOutputError("The model returned an empty or unusable plan; no queries were run and no report was generated.")
-            plan = self._normalise_plan(raw_plan, case, connector)
-            plan["generated_by"] = raw_plan.get("_generator") or "model"
-            plan_summary = plan.get("summary") or f"Planned {len(plan['queries'])} queries and {len(plan['hypotheses'])} hypotheses."
-            state["steps"].append({"name": "plan", "at": utcnow(), "duration_ms": int((time.time() - t0) * 1000), "summary": plan_summary})
-            state["usage"]["plan"] = plan_usage
-            self._emit(rid, "plan", "plan_completed", plan_summary[:400], "completed")
+            if resume_stage == "started":
+                t0 = time.time()
+                self._emit(rid, "plan", "plan_started", "Planning hypotheses and read-only queries", "running")
+                user = build_plan_prompt(use_case, kind=kind, connector=connector, allowed_mcp_tools=allowed_mcp, prompt_extra=instruction, skills=chosen["used"])
+                self._check_token_budget(state)
+                with agent_activity.working("planner", f"{rid}:plan"):
+                    raw_plan, plan_usage = self._llm_json(provider, SYSTEM_GUARDRAILS, user, state=state)
+                raw_plan_text = plan_usage.pop("_response_text", "")
+                self._record_model_usage(case_id, rid, provider, "plan", plan_usage, state)
+                self._maybe_record_llm(case_id, rid, provider, "plan", SYSTEM_GUARDRAILS, user, raw_plan_text, plan_usage)
+                if not _plan_usable(raw_plan):
+                    raise ModelOutputError("The model returned an empty or unusable plan; no queries were run and no report was generated.")
+                plan = self._normalise_plan(raw_plan, case, connector)
+                plan["generated_by"] = raw_plan.get("_generator") or "model"
+                plan_summary = plan.get("summary") or f"Planned {len(plan['queries'])} queries and {len(plan['hypotheses'])} hypotheses."
+                state["steps"].append({"name": "plan", "at": utcnow(), "duration_ms": int((time.time() - t0) * 1000), "summary": plan_summary})
+                state["usage"]["plan"] = plan_usage
+                self._emit(rid, "plan", "plan_completed", plan_summary[:400], "completed")
 
-            # Persist plan before executing tools so partial progress survives failures.
-            data.update({
-                "plan": {k: plan[k] for k in ("summary", "assumptions", "data_requirements", "time_range", "scope_plan", "generated_by")},
-                "hypotheses": plan["hypotheses"],
-                "queries": plan["queries"],
-                "intel_requests": plan["intel_requests"],
-                "mcp_planned": plan["mcp_requests"],
-                "response_plan_scope": plan.get("scope_plan") or [],
-                "last_run_id": rid, "skills": skills.without_text(chosen),
-            })
-            self.store.add_skill_use(rid, chosen["used"])
-            # Auto-advance only from the earliest phases into preparation/scoping.
-            phase = case["phase"]
-            if kind == "hunt" and phase == "intake":
-                phase = "prepare"
-            elif kind == "incident" and phase == "triage":
-                phase = "scope"
-            case = self._save(case_id, base, data, phase)
+                # Persist plan before executing tools so partial progress survives failures.
+                data.update({
+                    "plan": {k: plan[k] for k in ("summary", "assumptions", "data_requirements", "time_range", "scope_plan", "generated_by")},
+                    "hypotheses": plan["hypotheses"],
+                    "queries": plan["queries"],
+                    "intel_requests": plan["intel_requests"],
+                    "mcp_planned": plan["mcp_requests"],
+                    "response_plan_scope": plan.get("scope_plan") or [],
+                    "last_run_id": rid, "skills": skills.without_text(chosen),
+                })
+                self.store.add_skill_use(rid, chosen["used"])
+                # Auto-advance only from the earliest phases into preparation/scoping.
+                if kind == "hunt" and phase == "intake":
+                    phase = "prepare"
+                elif kind == "incident" and phase == "triage":
+                    phase = "scope"
+                case = self._save(case_id, base, data, phase)
+                resume_stage = "collect"
+                self._checkpoint_run(rid, "collect", plan=plan, executed_queries=[], phase=phase,
+                                     state=state, elapsed=time.time() - started)
+                fresh = True  # the plan was just produced in this process; collection starts from empty progress
 
             # ---------------------------------------------- 2. execute read-only
-            t0 = time.time()
-            evidence_list: list[dict[str, Any]] = []
-            executed_queries = []
-            for q in plan["queries"]:
-                ev = self._execute_query(case, rid, connector, q, plan["time_range"], budget, state) if connector else None
-                if ev:
-                    evidence_list.append(ev)
+            if resume_stage == "collect":
+                t0 = time.time()
+                if not fresh:
+                    case = self.store.get_case(case_id) or case
+                    data = copy.deepcopy(case.get("data") or {})
+                    base = copy.deepcopy(data)
+                    plan = checkpoint.get("plan") if isinstance(checkpoint.get("plan"), dict) else {}
+                    if not plan:
+                        plan = {
+                            "summary": (data.get("plan") or {}).get("summary") or "Saved plan",
+                            "hypotheses": data.get("hypotheses") or [],
+                            "queries": [q for q in data.get("queries") or [] if isinstance(q, dict) and not q.get("manual")],
+                            "intel_requests": data.get("intel_requests") or [],
+                            "mcp_requests": data.get("mcp_planned") or [],
+                            "time_range": data.get("time_range") or "7d",
+                            "scope_plan": data.get("response_plan_scope") or [],
+                        }
+                    phase = checkpoint.get("phase") or case.get("phase") or phase
+                    executed_queries = list(checkpoint.get("executed_queries") or [])
+                    mcp_results = list(checkpoint.get("mcp_results") or [])
+                    mcp_done = int(checkpoint.get("mcp_done") or 0)
+                    evidence_list = self.store.list_run_evidence(rid)
                 else:
-                    q["status"] = "skipped" if not connector else q.get("status", "planned")
-                    if not connector:
-                        state["warnings"].append(f"No telemetry connector selected; query skipped: {q.get('title')}")
-                executed_queries.append(q)
-            if connector and evidence_list + state["query_errors"]:
-                if open_end := self._follow_up(case, rid, provider, connector, plan, executed_queries, evidence_list, budget, state):
-                    state["search_open"] = open_end
-                    state["warnings"].append(open_end)
-            mcp_results: list[dict[str, Any]] = []
-            for req in plan["mcp_requests"]:
-                payload, ev = self._execute_mcp(case, rid, req, budget, state)
-                if payload and ev:
-                    mcp_results.append(payload)
-                    evidence_list.append(ev)
-                if not payload or payload.get("is_error"):
-                    state["doubts"].append(f"A planned tool call gave no result: {_as_str(req.get('tool')) or 'unnamed tool'}.")
+                    executed_queries = []
+                    mcp_results = []
+                    mcp_done = 0
+                    evidence_list = []
+                done_keys = {f"query:{q.get('id')}:{q.get('round', 1)}" for q in executed_queries}
+                by_id = {e["id"]: e for e in evidence_list}
+                for q in plan.get("queries") or []:
+                    q_key = f"query:{q.get('id')}:{q.get('round', 1)}"
+                    if q_key in done_keys:
+                        if q.get("evidence_id") and q["evidence_id"] not in by_id:
+                            if ev := self.store.get_evidence(q["evidence_id"]):
+                                evidence_list.append(ev)
+                                by_id[ev["id"]] = ev
+                        continue
+                    ev = self._execute_query(case, rid, connector, q, plan.get("time_range") or "7d", budget, state) if connector else None
+                    if ev:
+                        if ev["id"] not in by_id:
+                            evidence_list.append(ev)
+                            by_id[ev["id"]] = ev
+                    else:
+                        q["status"] = "skipped" if not connector else q.get("status", "planned")
+                        if not connector:
+                            state["warnings"].append(f"No telemetry connector selected; query skipped: {q.get('title')}")
+                    executed_queries.append(q)
+                    self._checkpoint_run(rid, "collect", plan=plan, executed_queries=executed_queries, phase=phase,
+                                         mcp_results=mcp_results, mcp_done=mcp_done, state=state, elapsed=time.time() - started)
+                if connector and evidence_list + state["query_errors"]:
+                    if open_end := self._follow_up(case, rid, provider, connector, plan, executed_queries, evidence_list, budget, state):
+                        state["search_open"] = open_end
+                        state["warnings"].append(open_end)
+                    self._checkpoint_run(rid, "collect", plan=plan, executed_queries=executed_queries, phase=phase,
+                                         mcp_results=mcp_results, mcp_done=mcp_done, state=state, elapsed=time.time() - started)
+                for idx, req in enumerate(plan.get("mcp_requests") or []):
+                    if idx < mcp_done:
+                        continue
+                    payload, ev = self._execute_mcp(case, rid, req, budget, state, run_key=f"mcp:{idx}")
+                    if payload and ev:
+                        if ev["id"] not in by_id:
+                            evidence_list.append(ev)
+                            by_id[ev["id"]] = ev
+                        mcp_results.append(payload)
+                    if not payload or payload.get("is_error"):
+                        state["doubts"].append(f"A planned tool call gave no result: {_as_str(req.get('tool')) or 'unnamed tool'}.")
+                    self._checkpoint_run(rid, "collect", plan=plan, executed_queries=executed_queries, phase=phase,
+                                         mcp_results=mcp_results, mcp_done=idx + 1, state=state, elapsed=time.time() - started)
 
-            # Indicators: planned + extracted from evidence rows (bounded).
-            indicators: list[dict[str, str]] = list(plan["intel_requests"])
-            seen_i = {str(i.get("value", "")).lower() for i in indicators}
-            for ev in evidence_list:
-                if ev["kind"] == "query":
-                    for ioc in extract_iocs_from_rows(ev.get("rows") or [], max_items=8):
-                        if ioc["value"].lower() not in seen_i:
-                            seen_i.add(ioc["value"].lower())
-                            indicators.append(ioc)
-            # Also case text indicators.
-            for ioc in ioc_set_from_case(data):
-                if ioc["value"].lower() not in seen_i:
-                    seen_i.add(ioc["value"].lower())
-                    indicators.append(ioc)
-            intel = self._run_intel(case, rid, indicators, budget, state) if evidence_list or indicators else []
-            intel_ev = [self.store.get_evidence(i["evidence_id"]) for i in intel if i.get("evidence_id")]
-            for ev in intel_ev:
-                if ev and ev not in evidence_list:
-                    evidence_list.append(ev)
+                # Indicators: planned + extracted from evidence rows (bounded).
+                indicators: list[dict[str, str]] = list(plan.get("intel_requests") or [])
+                seen_i = {str(i.get("value", "")).lower() for i in indicators}
+                for ev in evidence_list:
+                    if ev["kind"] == "query":
+                        for ioc in extract_iocs_from_rows(ev.get("rows") or [], max_items=8):
+                            if ioc["value"].lower() not in seen_i:
+                                seen_i.add(ioc["value"].lower())
+                                indicators.append(ioc)
+                # Also case text indicators.
+                for ioc in ioc_set_from_case(data):
+                    if ioc["value"].lower() not in seen_i:
+                        seen_i.add(ioc["value"].lower())
+                        indicators.append(ioc)
+                intel = self._run_intel(case, rid, indicators, budget, state) if evidence_list or indicators else []
+                intel_ev = [self.store.get_evidence(i["evidence_id"]) for i in intel if i.get("evidence_id")]
+                for ev in intel_ev:
+                    if ev and ev["id"] not in by_id:
+                        evidence_list.append(ev)
+                        by_id[ev["id"]] = ev
 
-            data["queries"] = executed_queries
-            data["mcp_results"] = mcp_results
-            data["intel"] = intel
-            data["coverage_gaps"] = data.get("coverage_gaps") or []
-            data["last_run_id"] = rid
-            covered = {q.get("hypothesis_id") for q in executed_queries if q.get("evidence_id")}
-            if left := [str(h.get("id")) for h in plan["hypotheses"] if h.get("id") not in covered]:
-                state["doubts"].append(f"No query ran for {'hypothesis' if len(left) == 1 else 'hypotheses'} {', '.join(left[:8])}, so {'that part' if len(left) == 1 else 'those parts'} of the question was not searched.")
-            current_evidence_ids = {e["id"] for e in evidence_list}
-            unanalysed_manual = [e for e in self.store.list_evidence(case_id, include_rows=False)
-                                 if e.get("id") not in current_evidence_ids and e.get("run_id") in (None, "")
-                                 and e.get("kind") in ("query", "mcp", "intel")]
-            if unanalysed_manual:
-                names = "; ".join(str(e.get("title") or e.get("id")) for e in unanalysed_manual[:5])
-                state["doubts"].append(f"{len(unanalysed_manual)} manual evidence record(s) were not analysed by this run: {names}. Read them yourself or analyse them in a new run.")
-                state["warnings"].append(state["doubts"][-1])
-            sources = self._check_sources(rid, connector, evidence_list, plan["time_range"], data, state)
-            data["source_checks"] = sources
-            check = assurance.assess(evidence_list, executed_queries, state["query_errors"], source_checks=sources, search_open=state.get("search_open") or "", extra=state["doubts"])
-            check["started_at"] = began
-            check["assessed_at"] = utcnow()
-            data["assurance"] = check
-            # Queries that ran but returned nothing stay on record as evidence of what was
-            # searched. They are not data an analysis or a customer notice can rest on.
-            has_data = any(assurance.has_data(e) for e in evidence_list) or bool(check["supported_empty"])
-            empty_queries = [e for e in evidence_list if e["kind"] == "query"] if not has_data else []
-            if empty_queries:
-                data["coverage_gaps"] = list(data["coverage_gaps"]) + [{
-                    "data_source": (connector or {}).get("name") or "Telemetry",
-                    "gap": f"{len(empty_queries)} telemetry quer{'y' if len(empty_queries) == 1 else 'ies'} ran and returned no rows or only a count of 0.",
-                    "impact": "No conclusion can be drawn. A quiet network, a wrong field name and a dead sensor all look like this.",
-                    "recommendation": "Confirm that this source reported data in the same time range (for example, count all events for one known host), then run again.",
-                }]
-            # Add a visibility gap if a run produced no evidence at all.
-            if not evidence_list:
-                data["coverage_gaps"] = list(data.get("coverage_gaps") or []) + [{
-                    "data_source": (connector or {}).get("name") or "No telemetry connector configured",
-                    "gap": "The workflow completed planning but produced no evidence records.",
-                    "impact": "No conclusion can be drawn; this is not a 'no findings' result.",
-                    "recommendation": "Configure a read-only connector and/or allowed MCP tools, then run again.",
-                }]
-            collect_summary = f"Collected {len(evidence_list)} evidence record(s): {state['counters']['queries']} query, {state['counters']['mcp_calls']} MCP, {state['counters']['intel_lookups']} intel lookup(s)."
-            state["steps"].append({"name": "collect", "at": utcnow(), "duration_ms": int((time.time() - t0) * 1000), "summary": collect_summary})
-            self._emit(rid, "collect", "stage_completed", collect_summary, "completed", data={"evidence_count": len(evidence_list)})
-            case = self._save(case_id, base, data)
-            if has_data and ((kind == "hunt" and phase == "prepare") or (kind == "incident" and phase == "scope")):
-                phase = "execute" if kind == "hunt" else "analyze"
-                case = self._save(case_id, base, data, phase)
-
-            # No evidence: never analyse thin air or draft a customer notice.
-            self._check_cancel(rid)
-            if not has_data:
-                skipped = ("The telemetry queries returned no rows or only a count of 0" if empty_queries else "No evidence was collected") + "; analysis and report generation were skipped. This is not a 'no findings' result."
-                state["warnings"].append(skipped)
-                collected_ids = sorted(e["id"] for e in evidence_list)
-                data["last_run_outcome"] = "no_data"
-                self._save(case_id, base, data)
-                total_usage = {
-                    "run_outcome": "no_data",
-                    "model_calls": state["counters"]["model_calls"], "queries": state["counters"]["queries"],
-                    "mcp_calls": state["counters"]["mcp_calls"], "intel_lookups": state["counters"]["intel_lookups"],
-                    "source_probes": state["counters"].get("source_probes", 0), "source_test_queries": state["counters"].get("source_test_queries", 0),
-                    "duration_ms": int((time.time() - started) * 1000), "steps": state["usage"],
-                    "tokens": state["token_totals"], "token_calls": state.get("token_calls") or [],
-                }
-                run_data = {
-                    "run_outcome": "no_data", "steps": state["steps"], "warnings": state["warnings"],
-                    "query_errors": state["query_errors"], "prompt_version": PROMPT_VERSION,
-                    "provider_kind": provider["kind"], "connector_id": (connector or {}).get("id"),
-                    "removed_citations": [], "evidence_ids": collected_ids, "detection_ids": [], "assurance": check,
-                }
-                self.store.finish_run(rid, "completed", data=run_data, usage=total_usage)
-                self._emit(rid, "run", "run_completed", "Run finished with no data (analysis and report skipped)", "completed", data={"run_outcome": "no_data"})
-                self._audit(actor, "workflow.run.completed", "case", case_id, {"run_id": rid, "run_outcome": "no_data", "evidence": len(collected_ids)})
-                return {
-                    "run_id": rid, "case": self.store.get_case(case_id), "evidence": evidence_list, "intel": intel,
-                    "detections": [], "warnings": state["warnings"], "usage": total_usage,
-                    "removed_citations": [], "run_outcome": "no_data",
-                }
-
-            # ------------------------------------------------------- 3. analyse
-            self._check_cancel(rid)
-            t0 = time.time()
-            self._emit(rid, "analyse", "analyse_started", "Analysing evidence and validating citations", "running")
-            evidence_ids = {e["id"] for e in evidence_list}
-            removed_citations: list[str] = []
-            ev_context = self._evidence_context(evidence_list, sources)
-            asked = {"hypotheses": plan["hypotheses"], "plan": data["plan"], "queries": executed_queries}
-            prompt_stats: dict[str, Any] = {}
-            analysis_case = dict(case)
-            analysis_case["data"] = {**(case.get("data") or {}), **({"_analyst_context": analyst_context} if data.get("_analyst_context") or analyst_context.get("manual_plan") or analyst_context.get("analyst_findings") or analyst_context.get("manual_evidence") else {})}
-            if analyst_context.get("manual_plan") or analyst_context.get("analyst_findings") or analyst_context.get("manual_evidence"):
-                analysis_case["data"]["_analyst_context"] = analyst_context
-            user_p = build_analysis_prompt(analysis_case, kind=kind, plan=asked, evidence=ev_context, intel=intel, mcp_results=mcp_results, connector=connector, prompt_extra=instruction,
-                                           max_chars=settings.max_model_evidence_chars, stats=prompt_stats)
-            if prompt_stats.get("rows_omitted"):
-                capped = int(prompt_stats.get("rows_capped") or 0)
-                fit_omitted = max(0, int(prompt_stats["rows_omitted"]) - capped)
-                if capped:
-                    state["warnings"].append(f"{capped} evidence row(s) did not fit into the model prompt because one record holds more than {settings.max_evidence_rows_sent} rows; they were not reviewed by the model and remain stored in the case.")
-                if fit_omitted:
-                    state["warnings"].append(f"{fit_omitted} evidence row(s) did not fit into the model prompt and were not reviewed by the model. They remain stored in the case.")
-                check = assurance.assess(evidence_list, executed_queries, state["query_errors"], rows_unseen=prompt_stats["rows_omitted"], source_checks=sources, search_open=state.get("search_open") or "", extra=state["doubts"])
+                data["queries"] = executed_queries
+                data["mcp_results"] = mcp_results
+                data["intel"] = intel
+                data["coverage_gaps"] = data.get("coverage_gaps") or []
+                data["last_run_id"] = rid
+                covered = {q.get("hypothesis_id") for q in executed_queries if q.get("evidence_id")}
+                if left := [str(h.get("id")) for h in plan.get("hypotheses") or [] if h.get("id") not in covered]:
+                    note = f"No query ran for {'hypothesis' if len(left) == 1 else 'hypotheses'} {', '.join(left[:8])}, so {'that part' if len(left) == 1 else 'those parts'} of the question was not searched."
+                    if note not in state["doubts"]:
+                        state["doubts"].append(note)
+                current_evidence_ids = {e["id"] for e in evidence_list}
+                unanalysed_manual = [e for e in self.store.list_evidence(case_id, include_rows=False)
+                                     if e.get("id") not in current_evidence_ids and e.get("run_id") in (None, "")
+                                     and e.get("kind") in ("query", "mcp", "intel")]
+                if unanalysed_manual:
+                    names = "; ".join(str(e.get("title") or e.get("id")) for e in unanalysed_manual[:5])
+                    note = f"{len(unanalysed_manual)} manual evidence record(s) were not analysed by this run: {names}. Read them yourself or analyse them in a new run."
+                    if note not in state["doubts"]:
+                        state["doubts"].append(note)
+                        state["warnings"].append(note)
+                sources = self._check_sources(rid, connector, evidence_list, plan.get("time_range") or "7d", data, state)
+                data["source_checks"] = sources
+                check = assurance.assess(evidence_list, executed_queries, state["query_errors"], source_checks=sources, search_open=state.get("search_open") or "", extra=state["doubts"])
+                check["started_at"] = began
                 check["assessed_at"] = utcnow()
-            self._check_token_budget(state)
-            with agent_activity.working("analyst", f"{rid}:analyse"):
-                raw_analysis, analysis_usage = self._llm_json(provider, SYSTEM_GUARDRAILS, user_p, state=state)
-            raw_analysis_text = analysis_usage.pop("_response_text", "")
-            self._record_model_usage(case_id, rid, provider, "analyse", analysis_usage, state)
-            self._maybe_record_llm(case_id, rid, provider, "analyse", SYSTEM_GUARDRAILS, user_p, raw_analysis_text, analysis_usage)
-            if not _analysis_usable(raw_analysis):
-                raise ModelOutputError("The model returned an empty or unusable analysis; findings and report were not stored.")
-            analysis, removed_citations = self._normalise_analysis(raw_analysis, case, evidence_ids)
-            analysis["_generator"] = "model"
-            for f in analysis["findings"]:
-                if n := f.pop("names_left_out", 0):
-                    state["warnings"].append(f"'{f['title']}' names {n} more computers, users or indicators than Volk keeps for one finding ({MAX_NAMES}). They are not in the case.")
-            if removed_citations:
-                state["warnings"].append(f"Removed {len(removed_citations)} evidence or ATT&CK reference(s) that did not exist: {', '.join(removed_citations[:8])}")
-            evidence_by_id = {e["id"]: e for e in evidence_list}
-            dropped_quotes = self._verify_evidence_quotes(analysis["findings"], evidence_by_id)
-            if dropped_quotes:
-                state["warnings"].append(f"Dropped {dropped_quotes} evidence quote(s) that did not match the stored rows.")
-            outside_quotes = sum(1 for f in analysis["findings"] for q in f.get("evidence_quotes") or [] if q.get("outside_window"))
-            if outside_quotes:
-                state["warnings"].append(f"{outside_quotes} evidence quote(s) come from rows outside the searched time window and cannot confirm a finding.")
-            timeline_issues = self._verify_timeline(analysis["timeline"], evidence_by_id)
-            if timeline_issues:
-                state["warnings"].append(f"{timeline_issues} timeline event(s) do not match their cited evidence; review them before relying on the timeline.")
-            earlier = self.store.list_case_findings(case_id)
-            check["question"], check["started_at"] = question, began
-            check["reasons"] += assurance.question_changed(check, (self.store.get_case(case_id) or case)["data"])
-            challenge: dict[str, Any] = {}
-            prior_challenge = data.get("challenge") if isinstance(data.get("challenge"), dict) else {}
-            prior_objections = [o for o in (prior_challenge.get("objections") or []) if isinstance(o, dict) and str(o.get("text") or "").strip()]
-            prior_earlier = [o for o in (prior_challenge.get("earlier_objections") or []) if isinstance(o, dict) and str(o.get("text") or "").strip()]
-            challenge = self._challenge(case, rid, provider, executed_queries, evidence_list, sources, state,
-                                        direction=str(analysis.get("outcome_recommendation") or ""))
-            check["reasons"] += [x for x in challenge["reasons"] if x not in check["reasons"]]
-            state["warnings"].extend(assurance.reopen_challenged(analysis["findings"], challenge["objections"]))
-            current_texts = {str(o.get("text") or "").strip().lower() for o in challenge.get("objections") or []}
-            carried = []
-            for old_obj in [*prior_earlier, *prior_objections]:
-                text_old = str(old_obj.get("text") or "").strip()
-                if text_old and text_old.lower() not in current_texts and all(text_old.lower() != str(x.get("text") or "").strip().lower() for x in carried):
-                    carried.append(old_obj)
-            if carried:
-                challenge["earlier_objections"] = carried
-                for old_obj in carried:
-                    reason = f"An earlier independent check still objects: {str(old_obj.get('text') or '').strip()}"
-                    if reason not in check["reasons"]:
-                        check["reasons"].append(reason)
-                    if reason not in state["warnings"]:
-                        state["warnings"].append(reason)
-                history = list(data.get("earlier_challenges") or [])
-                if prior_challenge and prior_challenge not in history:
-                    history.append(prior_challenge)
-                data["earlier_challenges"] = history[-5:]
-            if challenge.get("status") == "failed":
-                challenge_failed = True
-                why = " ".join(challenge.get("reasons") or []) or "The independent check did not finish."
-                if why not in state["warnings"]:
-                    state["warnings"].append(why)
-            data["challenge"] = challenge
-            corrections = assurance.enforce_on_analysis(analysis, evidence_list, check, carried=earlier)
-            check["can_conclude_clear"] = check["can_conclude_clear"] and not check["reasons"]
-            corrections += self._keep_open([f for f in earlier if f["source"] != "analyst"], analysis["findings"], rid)
-            state["warnings"].extend(corrections)
-            data["assurance"] = check
-            analyse_summary = f"Produced {len(analysis['findings'])} finding(s), {len(analysis['timeline'])} timeline event(s), {len(analysis['coverage_gaps'])} gap(s) and {len(analysis['detection_proposals'])} detection proposal(s)."
-            state["steps"].append({"name": "analyse", "at": utcnow(), "duration_ms": int((time.time() - t0) * 1000), "summary": analyse_summary})
-            state["usage"]["analyse"] = analysis_usage
-            self._emit(rid, "analyse", "analyse_completed", analyse_summary, "completed")
+                data["assurance"] = check
+                # Queries that ran but returned nothing stay on record as evidence of what was
+                # searched. They are not data an analysis or a customer notice can rest on.
+                has_data = any(assurance.has_data(e) for e in evidence_list) or bool(check["supported_empty"])
+                empty_queries = [e for e in evidence_list if e["kind"] == "query"] if not has_data else []
+                if empty_queries:
+                    gap = {
+                        "data_source": (connector or {}).get("name") or "Telemetry",
+                        "gap": f"{len(empty_queries)} telemetry quer{'y' if len(empty_queries) == 1 else 'ies'} ran and returned no rows or only a count of 0.",
+                        "impact": "No conclusion can be drawn. A quiet network, a wrong field name and a dead sensor all look like this.",
+                        "recommendation": "Confirm that this source reported data in the same time range (for example, count all events for one known host), then run again.",
+                    }
+                    if not any(g == gap for g in data["coverage_gaps"]):
+                        data["coverage_gaps"] = list(data["coverage_gaps"]) + [gap]
+                # Add a visibility gap if a run produced no evidence at all.
+                if not evidence_list:
+                    gap = {
+                        "data_source": (connector or {}).get("name") or "No telemetry connector configured",
+                        "gap": "The workflow completed planning but produced no evidence records.",
+                        "impact": "No conclusion can be drawn; this is not a 'no findings' result.",
+                        "recommendation": "Configure a read-only connector and/or allowed MCP tools, then run again.",
+                    }
+                    if not any(g == gap for g in data.get("coverage_gaps") or []):
+                        data["coverage_gaps"] = list(data.get("coverage_gaps") or []) + [gap]
+                collect_summary = f"Collected {len(evidence_list)} evidence record(s): {state['counters']['queries']} query, {state['counters']['mcp_calls']} MCP, {state['counters']['intel_lookups']} intel lookup(s)."
+                if not any(s.get("name") == "collect" for s in state["steps"]):
+                    state["steps"].append({"name": "collect", "at": utcnow(), "duration_ms": int((time.time() - t0) * 1000), "summary": collect_summary})
+                self._emit(rid, "collect", "stage_completed", collect_summary, "completed", data={"evidence_count": len(evidence_list)})
+                case = self._save(case_id, base, data)
+                if has_data and ((kind == "hunt" and phase == "prepare") or (kind == "incident" and phase == "scope")):
+                    phase = "execute" if kind == "hunt" else "analyze"
+                    case = self._save(case_id, base, data, phase)
+                resume_stage = "analyse"
+                self._checkpoint_run(rid, "analyse", plan=plan, phase=phase, state=state, elapsed=time.time() - started)
+            elif resume_stage == "analyse":
+                case = self.store.get_case(case_id) or case
+                data = copy.deepcopy(case.get("data") or {})
+                base = copy.deepcopy(data)
+                plan = checkpoint.get("plan") if isinstance(checkpoint.get("plan"), dict) else {}
+                phase = checkpoint.get("phase") or case.get("phase") or phase
+                executed_queries = list(data.get("queries") or [])
+                evidence_list = self.store.list_run_evidence(rid)
+                mcp_results = list(data.get("mcp_results") or [])
+                intel = list(data.get("intel") or [])
+                sources = data.get("source_checks") or {}
+                check = data.get("assurance") or assurance.assess(evidence_list, executed_queries, state.get("query_errors") or [], source_checks=sources, search_open=state.get("search_open") or "", extra=state.get("doubts") or [])
+                has_data = any(assurance.has_data(e) for e in evidence_list) or bool(check.get("supported_empty"))
+                empty_queries = [e for e in evidence_list if e["kind"] == "query"] if not has_data else []
+                current_evidence_ids = {e["id"] for e in evidence_list}
+                unanalysed_manual = [e for e in self.store.list_evidence(case_id, include_rows=False)
+                                     if e.get("id") not in current_evidence_ids and e.get("run_id") in (None, "")
+                                     and e.get("kind") in ("query", "mcp", "intel")]
 
-            # Persist findings first so stable FND IDs exist for detection source links and triage is preserved.
-            finding_rows = self.store.replace_case_findings(case_id, rid, analysis["findings"], source="model")
-            by_local = {str(r.get("local_id") or ""): r for r in finding_rows}
-            for f in analysis["findings"]:
-                fr = by_local.get(str(f.get("id") or ""))
-                if not fr:
-                    continue
-                f["finding_id"] = fr["id"]
-                for triage_key in ("human_disposition", "triage_reason", "triaged_by", "triaged_at", "previous_triage", "handed_to", "decided_in"):
-                    if fr.get(triage_key):
-                        f[triage_key] = fr[triage_key]
-            current_ids = {r["id"] for r in finding_rows}
-            by_stable = {r["id"]: r for r in self.store.list_case_findings(case_id)}
-            rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
-            dropped = [old["title"] for old in earlier if old["id"] not in by_stable]
-            if dropped:
-                state["warnings"].append(f"{len(dropped)} earlier low-risk or ruled-out finding(s) not reported again were removed: {'; '.join(dropped[:5])}")
-            for old in earlier:
-                row = by_stable.get(old["id"])
-                if not row or old["source"] == "analyst":  # _save keeps those
-                    continue
-                if old["id"] in current_ids:
-                    if rank.get(row["severity"], 2) < rank.get(old["severity"], 2) and rank.get(old["severity"], 2) >= 3:
-                        state["warnings"].append(f"'{row['title']}' went from {old['severity']} to {row['severity']} in this run. Check that the evidence supports this.")
-                    if old.get("human_disposition") and not row.get("human_disposition"):
-                        state["warnings"].append(f"'{row['title']}' changed since it was triaged as {old['human_disposition'].replace('_', ' ')}. The earlier decision is kept for reference; please triage it again.")
-                    continue
-                if not old.get("human_disposition") and not str(old.get("local_id") or "").startswith("K-"):
-                    state["warnings"].append(f"'{row['title']}' ({row['severity']}) was not reproduced in run {rid}. It stays open until a person triages it.")
-                analysis["findings"].append({
-                    **{k: row.get(k) for k in ("title", "severity", "confidence", "summary", "technique_ids", "evidence_ids", "counter_evidence_ids",
-                                              "confidence_rationale", "alternative_explanations", "evidence_quotes", "entities", "iocs",
-                                              "human_disposition", "triage_reason", "triaged_by", "triaged_at", "previous_triage", "not_reproduced_in", "handed_to", "decided_in")},
-                    "id": row["local_id"], "finding_id": row["id"], "status": row["ai_status"], "carried_over": True,
+            if resume_stage == "analyse":
+                # No evidence: never analyse thin air or draft a customer notice.
+                self._check_cancel(rid)
+                if not has_data:
+                    skipped = ("The telemetry queries returned no rows or only a count of 0" if empty_queries else "No evidence was collected") + "; analysis and report generation were skipped. This is not a 'no findings' result."
+                    state["warnings"].append(skipped)
+                    collected_ids = sorted(e["id"] for e in evidence_list)
+                    data["last_run_outcome"] = "no_data"
+                    self._save(case_id, base, data)
+                    total_usage = {
+                        "run_outcome": "no_data",
+                        "model_calls": state["counters"]["model_calls"], "queries": state["counters"]["queries"],
+                        "mcp_calls": state["counters"]["mcp_calls"], "intel_lookups": state["counters"]["intel_lookups"],
+                        "source_probes": state["counters"].get("source_probes", 0), "source_test_queries": state["counters"].get("source_test_queries", 0),
+                        "duration_ms": int((time.time() - started) * 1000), "steps": state["usage"],
+                        "tokens": state["token_totals"], "token_calls": state.get("token_calls") or [],
+                    }
+                    run_data = {
+                        "run_outcome": "no_data", "steps": state["steps"], "warnings": state["warnings"],
+                        "query_errors": state["query_errors"], "prompt_version": PROMPT_VERSION,
+                        "provider_kind": provider["kind"], "connector_id": (connector or {}).get("id"),
+                        "removed_citations": [], "evidence_ids": collected_ids, "detection_ids": [], "assurance": check,
+                    }
+                    self.store.finish_run(rid, "completed", data=run_data, usage=total_usage)
+                    self._emit(rid, "run", "run_completed", "Run finished with no data (analysis and report skipped)", "completed", data={"run_outcome": "no_data"})
+                    self._audit(actor, "workflow.run.completed", "case", case_id, {"run_id": rid, "run_outcome": "no_data", "evidence": len(collected_ids)})
+                    return {
+                        "run_id": rid, "case": self.store.get_case(case_id), "evidence": evidence_list, "intel": intel,
+                        "detections": [], "warnings": state["warnings"], "usage": total_usage,
+                        "removed_citations": [], "run_outcome": "no_data",
+                    }
+
+                # ------------------------------------------------------- 3. analyse
+                self._check_cancel(rid)
+                t0 = time.time()
+                self._emit(rid, "analyse", "analyse_started", "Analysing evidence and validating citations", "running")
+                evidence_ids = {e["id"] for e in evidence_list}
+                removed_citations: list[str] = []
+                ev_context = self._evidence_context(evidence_list, sources)
+                asked = {"hypotheses": plan["hypotheses"], "plan": data["plan"], "queries": executed_queries}
+                prompt_stats: dict[str, Any] = {}
+                analysis_case = dict(case)
+                analysis_case["data"] = {**(case.get("data") or {}), **({"_analyst_context": analyst_context} if data.get("_analyst_context") or analyst_context.get("manual_plan") or analyst_context.get("analyst_findings") or analyst_context.get("manual_evidence") else {})}
+                if analyst_context.get("manual_plan") or analyst_context.get("analyst_findings") or analyst_context.get("manual_evidence"):
+                    analysis_case["data"]["_analyst_context"] = analyst_context
+                user_p = build_analysis_prompt(analysis_case, kind=kind, plan=asked, evidence=ev_context, intel=intel, mcp_results=mcp_results, connector=connector, prompt_extra=instruction,
+                                               max_chars=settings.max_model_evidence_chars, stats=prompt_stats)
+                if prompt_stats.get("rows_omitted"):
+                    capped = int(prompt_stats.get("rows_capped") or 0)
+                    fit_omitted = max(0, int(prompt_stats["rows_omitted"]) - capped)
+                    if capped:
+                        state["warnings"].append(f"{capped} evidence row(s) did not fit into the model prompt because one record holds more than {settings.max_evidence_rows_sent} rows; they were not reviewed by the model and remain stored in the case.")
+                    if fit_omitted:
+                        state["warnings"].append(f"{fit_omitted} evidence row(s) did not fit into the model prompt and were not reviewed by the model. They remain stored in the case.")
+                    check = assurance.assess(evidence_list, executed_queries, state["query_errors"], rows_unseen=prompt_stats["rows_omitted"], source_checks=sources, search_open=state.get("search_open") or "", extra=state["doubts"])
+                    check["assessed_at"] = utcnow()
+                self._check_token_budget(state)
+                with agent_activity.working("analyst", f"{rid}:analyse"):
+                    raw_analysis, analysis_usage = self._llm_json(provider, SYSTEM_GUARDRAILS, user_p, state=state)
+                raw_analysis_text = analysis_usage.pop("_response_text", "")
+                self._record_model_usage(case_id, rid, provider, "analyse", analysis_usage, state)
+                self._maybe_record_llm(case_id, rid, provider, "analyse", SYSTEM_GUARDRAILS, user_p, raw_analysis_text, analysis_usage)
+                if not _analysis_usable(raw_analysis):
+                    raise ModelOutputError("The model returned an empty or unusable analysis; findings and report were not stored.")
+                analysis, removed_citations = self._normalise_analysis(raw_analysis, case, evidence_ids)
+                analysis["_generator"] = "model"
+                for f in analysis["findings"]:
+                    if n := f.pop("names_left_out", 0):
+                        state["warnings"].append(f"'{f['title']}' names {n} more computers, users or indicators than Volk keeps for one finding ({MAX_NAMES}). They are not in the case.")
+                if removed_citations:
+                    state["warnings"].append(f"Removed {len(removed_citations)} evidence or ATT&CK reference(s) that did not exist: {', '.join(removed_citations[:8])}")
+                evidence_by_id = {e["id"]: e for e in evidence_list}
+                dropped_quotes = self._verify_evidence_quotes(analysis["findings"], evidence_by_id)
+                if dropped_quotes:
+                    state["warnings"].append(f"Dropped {dropped_quotes} evidence quote(s) that did not match the stored rows.")
+                outside_quotes = sum(1 for f in analysis["findings"] for q in f.get("evidence_quotes") or [] if q.get("outside_window"))
+                if outside_quotes:
+                    state["warnings"].append(f"{outside_quotes} evidence quote(s) come from rows outside the searched time window and cannot confirm a finding.")
+                timeline_issues = self._verify_timeline(analysis["timeline"], evidence_by_id)
+                if timeline_issues:
+                    state["warnings"].append(f"{timeline_issues} timeline event(s) do not match their cited evidence; review them before relying on the timeline.")
+                earlier = self.store.list_case_findings(case_id)
+                check["question"], check["started_at"] = question, began
+                check["reasons"] += assurance.question_changed(check, (self.store.get_case(case_id) or case)["data"])
+                challenge: dict[str, Any] = {}
+                prior_challenge = data.get("challenge") if isinstance(data.get("challenge"), dict) else {}
+                prior_objections = [o for o in (prior_challenge.get("objections") or []) if isinstance(o, dict) and str(o.get("text") or "").strip()]
+                prior_earlier = [o for o in (prior_challenge.get("earlier_objections") or []) if isinstance(o, dict) and str(o.get("text") or "").strip()]
+                challenge = self._challenge(case, rid, provider, executed_queries, evidence_list, sources, state,
+                                            direction=str(analysis.get("outcome_recommendation") or ""))
+                check["reasons"] += [x for x in challenge["reasons"] if x not in check["reasons"]]
+                state["warnings"].extend(assurance.reopen_challenged(analysis["findings"], challenge["objections"]))
+                current_texts = {str(o.get("text") or "").strip().lower() for o in challenge.get("objections") or []}
+                carried = []
+                for old_obj in [*prior_earlier, *prior_objections]:
+                    text_old = str(old_obj.get("text") or "").strip()
+                    if text_old and text_old.lower() not in current_texts and all(text_old.lower() != str(x.get("text") or "").strip().lower() for x in carried):
+                        carried.append(old_obj)
+                if carried:
+                    challenge["earlier_objections"] = carried
+                    for old_obj in carried:
+                        reason = f"An earlier independent check still objects: {str(old_obj.get('text') or '').strip()}"
+                        if reason not in check["reasons"]:
+                            check["reasons"].append(reason)
+                        if reason not in state["warnings"]:
+                            state["warnings"].append(reason)
+                    history = list(data.get("earlier_challenges") or [])
+                    if prior_challenge and prior_challenge not in history:
+                        history.append(prior_challenge)
+                    data["earlier_challenges"] = history[-5:]
+                if challenge.get("status") == "failed":
+                    challenge_failed = True
+                    why = " ".join(challenge.get("reasons") or []) or "The independent check did not finish."
+                    if why not in state["warnings"]:
+                        state["warnings"].append(why)
+                data["challenge"] = challenge
+                corrections = assurance.enforce_on_analysis(analysis, evidence_list, check, carried=earlier)
+                check["can_conclude_clear"] = check["can_conclude_clear"] and not check["reasons"]
+                corrections += self._keep_open([f for f in earlier if f["source"] != "analyst"], analysis["findings"], rid)
+                state["warnings"].extend(corrections)
+                data["assurance"] = check
+                analyse_summary = f"Produced {len(analysis['findings'])} finding(s), {len(analysis['timeline'])} timeline event(s), {len(analysis['coverage_gaps'])} gap(s) and {len(analysis['detection_proposals'])} detection proposal(s)."
+                state["steps"].append({"name": "analyse", "at": utcnow(), "duration_ms": int((time.time() - t0) * 1000), "summary": analyse_summary})
+                state["usage"]["analyse"] = analysis_usage
+                self._emit(rid, "analyse", "analyse_completed", analyse_summary, "completed")
+
+                # Persist findings first so stable FND IDs exist for detection source links and triage is preserved.
+                finding_rows = self.store.replace_case_findings(case_id, rid, analysis["findings"], source="model")
+                by_local = {str(r.get("local_id") or ""): r for r in finding_rows}
+                for f in analysis["findings"]:
+                    fr = by_local.get(str(f.get("id") or ""))
+                    if not fr:
+                        continue
+                    f["finding_id"] = fr["id"]
+                    for triage_key in ("human_disposition", "triage_reason", "triaged_by", "triaged_at", "previous_triage", "handed_to", "decided_in"):
+                        if fr.get(triage_key):
+                            f[triage_key] = fr[triage_key]
+                current_ids = {r["id"] for r in finding_rows}
+                by_stable = {r["id"]: r for r in self.store.list_case_findings(case_id)}
+                rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+                dropped = [old["title"] for old in earlier if old["id"] not in by_stable]
+                if dropped:
+                    state["warnings"].append(f"{len(dropped)} earlier low-risk or ruled-out finding(s) not reported again were removed: {'; '.join(dropped[:5])}")
+                for old in earlier:
+                    row = by_stable.get(old["id"])
+                    if not row or old["source"] == "analyst":  # _save keeps those
+                        continue
+                    if old["id"] in current_ids:
+                        if rank.get(row["severity"], 2) < rank.get(old["severity"], 2) and rank.get(old["severity"], 2) >= 3:
+                            state["warnings"].append(f"'{row['title']}' went from {old['severity']} to {row['severity']} in this run. Check that the evidence supports this.")
+                        if old.get("human_disposition") and not row.get("human_disposition"):
+                            state["warnings"].append(f"'{row['title']}' changed since it was triaged as {old['human_disposition'].replace('_', ' ')}. The earlier decision is kept for reference; please triage it again.")
+                        continue
+                    if not old.get("human_disposition") and not str(old.get("local_id") or "").startswith("K-"):
+                        state["warnings"].append(f"'{row['title']}' ({row['severity']}) was not reproduced in run {rid}. It stays open until a person triages it.")
+                    analysis["findings"].append({
+                        **{k: row.get(k) for k in ("title", "severity", "confidence", "summary", "technique_ids", "evidence_ids", "counter_evidence_ids",
+                                                  "confidence_rationale", "alternative_explanations", "evidence_quotes", "entities", "iocs",
+                                                  "human_disposition", "triage_reason", "triaged_by", "triaged_at", "previous_triage", "not_reproduced_in", "handed_to", "decided_in")},
+                        "id": row["local_id"], "finding_id": row["id"], "status": row["ai_status"], "carried_over": True,
+                    })
+
+                # Save detection rows with a source finding link. Re-runs reuse an identical
+                # existing proposal so review status/history is not reset or duplicated.
+                existing_dets = self.store.list_detections(case_id=case_id)
+                det_by_sig = {(x.get("type"), x.get("title"), x.get("rule_text")): x for x in existing_dets}
+                detection_ids: list[str] = []
+                for d in analysis["detection_proposals"]:
+                    source_ids = self._infer_detection_sources(d, analysis["findings"])
+                    unresolved = any(not self._infer_detection_sources({"source_finding_ids": [ref]}, analysis["findings"])
+                                     for ref in d.get("source_finding_ids") or [])
+                    d["source_finding_ids"] = source_ids
+                    sig = (d.get("type"), d.get("title"), d.get("rule_text"))
+                    if sig in det_by_sig:
+                        ex = det_by_sig[sig]
+                        detection_ids.append(ex["id"])
+                        val = dict(ex.get("validation") or {})
+                        if source_ids:
+                            val.update(source_finding_ids=source_ids, sources_explicit=True, unresolved_sources=unresolved)
+                            self.store.update_detection(ex["id"], {"validation": val})
+                        continue
+                    validation = {
+                        "generated_by": analysis.get("_generator") or "model",
+                        "needs_field_validation": True, "tested_against_tenant": False,
+                        "source_finding_ids": source_ids, "sources_explicit": True, "unresolved_sources": unresolved,
+                    }
+                    row = self.store.add_detection({"case_id": case_id, **d, "validation": validation})
+                    det_by_sig[sig] = row
+                    detection_ids.append(row["id"])
+                data = dict((self.store.get_case(case_id) or case).get("data") or data)
+                base = copy.deepcopy(data)
+                data["hidden"] = hiding_summary(data, evidence_list)
+                prior_gaps = list(data.get("coverage_gaps") or [])
+                merged_gaps = list(analysis["coverage_gaps"] or [])
+                if prior_gaps:
+                    # Keep harness-generated gaps (e.g. no telemetry connector) even if the model returned none.
+                    seen_g = {json.dumps(g, sort_keys=True, default=str) for g in merged_gaps}
+                    for g in prior_gaps:
+                        key = json.dumps(g, sort_keys=True, default=str)
+                        if key not in seen_g:
+                            merged_gaps.append(g)
+                data.update({
+                    "findings": analysis["findings"], "entities": analysis["entities"], "timeline": analysis["timeline"],
+                    "coverage_gaps": merged_gaps, "new_hypotheses": analysis["new_hypotheses"],
+                    "outcome_recommendation": analysis["outcome_recommendation"], "severity_recommendation": analysis["severity_recommendation"],
+                    "root_cause": analysis["root_cause"], "impact": analysis["impact"], "response_plan": analysis["response_plan"],
+                    "detection_ids": sorted(set((data.get("detection_ids") or []) + detection_ids)),
+                    "intel": intel, "mcp_results": mcp_results, "last_run_id": rid, "assurance": check, "challenge": challenge,
                 })
-
-            # Save detection rows with a source finding link. Re-runs reuse an identical
-            # existing proposal so review status/history is not reset or duplicated.
-            existing_dets = self.store.list_detections(case_id=case_id)
-            det_by_sig = {(x.get("type"), x.get("title"), x.get("rule_text")): x for x in existing_dets}
-            detection_ids: list[str] = []
-            for d in analysis["detection_proposals"]:
-                source_ids = self._infer_detection_sources(d, analysis["findings"])
-                unresolved = any(not self._infer_detection_sources({"source_finding_ids": [ref]}, analysis["findings"])
-                                 for ref in d.get("source_finding_ids") or [])
-                d["source_finding_ids"] = source_ids
-                sig = (d.get("type"), d.get("title"), d.get("rule_text"))
-                if sig in det_by_sig:
-                    ex = det_by_sig[sig]
-                    detection_ids.append(ex["id"])
-                    val = dict(ex.get("validation") or {})
-                    if source_ids:
-                        val.update(source_finding_ids=source_ids, sources_explicit=True, unresolved_sources=unresolved)
-                        self.store.update_detection(ex["id"], {"validation": val})
-                    continue
-                validation = {
-                    "generated_by": analysis.get("_generator") or "model",
-                    "needs_field_validation": True, "tested_against_tenant": False,
-                    "source_finding_ids": source_ids, "sources_explicit": True, "unresolved_sources": unresolved,
-                }
-                row = self.store.add_detection({"case_id": case_id, **d, "validation": validation})
-                det_by_sig[sig] = row
-                detection_ids.append(row["id"])
-            data = dict((self.store.get_case(case_id) or case).get("data") or data)
-            base = copy.deepcopy(data)
-            data["hidden"] = hiding_summary(data, evidence_list)
-            prior_gaps = list(data.get("coverage_gaps") or [])
-            merged_gaps = list(analysis["coverage_gaps"] or [])
-            if prior_gaps:
-                # Keep harness-generated gaps (e.g. no telemetry connector) even if the model returned none.
-                seen_g = {json.dumps(g, sort_keys=True, default=str) for g in merged_gaps}
-                for g in prior_gaps:
-                    key = json.dumps(g, sort_keys=True, default=str)
-                    if key not in seen_g:
-                        merged_gaps.append(g)
-            data.update({
-                "findings": analysis["findings"], "entities": analysis["entities"], "timeline": analysis["timeline"],
-                "coverage_gaps": merged_gaps, "new_hypotheses": analysis["new_hypotheses"],
-                "outcome_recommendation": analysis["outcome_recommendation"], "severity_recommendation": analysis["severity_recommendation"],
-                "root_cause": analysis["root_cause"], "impact": analysis["impact"], "response_plan": analysis["response_plan"],
-                "detection_ids": sorted(set((data.get("detection_ids") or []) + detection_ids)),
-                "intel": intel, "mcp_results": mcp_results, "last_run_id": rid, "assurance": check, "challenge": challenge,
-            })
-            # Keep only real evidence IDs in hypotheses references; attach matched evidence lightly.
-            for h in data.get("hypotheses") or []:
-                if not h.get("evidence_ids"):
-                    h["evidence_ids"] = [e["id"] for e in evidence_list if e.get("kind") in ("query", "mcp")][:6]
-            data["coverage_gaps"] = [g for g in data.get("coverage_gaps") or [] if any(str(g.get(k) or "").strip() for k in ("data_source", "gap", "impact", "recommendation"))]
-            # Derive ATT&CK/data-source coverage rows while preserving analyst overrides (e.g. waived).
-            data["coverage_rows"] = derive_coverage_rows(
-                analysis["findings"], data.get("coverage_gaps") or [], existing=data.get("coverage_rows"),
-                evidence=evidence_list, hypotheses=data.get("hypotheses") or [], checks=sources, question=question,
-            )
-            # Persist analysis before report generation so partial work survives a report-stage failure or cancel.
-            case = self._save(case_id, base, data)
-            if not case["outcome"] and (gone := case["data"].get("outcome_withdrawn")) and gone != data.get("outcome_withdrawn"):
-                state["warnings"].append(f"The recorded benign outcome was withdrawn. {gone['reason']} Decide again.")
+                # Keep only real evidence IDs in hypotheses references; attach matched evidence lightly.
+                for h in data.get("hypotheses") or []:
+                    if not h.get("evidence_ids"):
+                        h["evidence_ids"] = [e["id"] for e in evidence_list if e.get("kind") in ("query", "mcp")][:6]
+                data["coverage_gaps"] = [g for g in data.get("coverage_gaps") or [] if any(str(g.get(k) or "").strip() for k in ("data_source", "gap", "impact", "recommendation"))]
+                # Derive ATT&CK/data-source coverage rows while preserving analyst overrides (e.g. waived).
+                data["coverage_rows"] = derive_coverage_rows(
+                    analysis["findings"], data.get("coverage_gaps") or [], existing=data.get("coverage_rows"),
+                    evidence=evidence_list, hypotheses=data.get("hypotheses") or [], checks=sources, question=question,
+                )
+                # Persist analysis before report generation so partial work survives a report-stage failure or cancel.
+                case = self._save(case_id, base, data)
+                if not case["outcome"] and (gone := case["data"].get("outcome_withdrawn")) and gone != data.get("outcome_withdrawn"):
+                    state["warnings"].append(f"The recorded benign outcome was withdrawn. {gone['reason']} Decide again.")
+                resume_stage = "report"
+                self._checkpoint_run(rid, "report", plan=plan, phase=phase, state=state, elapsed=time.time() - started,
+                                     removed_citations=removed_citations, corrections=bool(corrections),
+                                     challenge_failed=challenge_failed, rows_omitted=bool(prompt_stats.get("rows_omitted")),
+                                     unanalysed_manual=bool(unanalysed_manual), detection_ids=detection_ids)
+            elif resume_stage == "report":
+                case = self.store.get_case(case_id) or case
+                data = copy.deepcopy(case.get("data") or {})
+                base = copy.deepcopy(data)
+                plan = checkpoint.get("plan") if isinstance(checkpoint.get("plan"), dict) else {}
+                phase = checkpoint.get("phase") or case.get("phase") or phase
+                evidence_list = self.store.list_run_evidence(rid)
+                evidence_ids = {e["id"] for e in evidence_list}
+                mcp_results = list(data.get("mcp_results") or [])
+                intel = list(data.get("intel") or [])
+                sources = data.get("source_checks") or {}
+                check = data.get("assurance") or {}
+                removed_citations = list(checkpoint.get("removed_citations") or [])
+                corrections = bool(checkpoint.get("corrections"))
+                challenge_failed = bool(checkpoint.get("challenge_failed"))
+                prompt_stats = {"rows_omitted": 1} if checkpoint.get("rows_omitted") else {}
+                unanalysed_manual = bool(checkpoint.get("unanalysed_manual"))
+                detection_ids = list(checkpoint.get("detection_ids") or [])
 
             # -------------------------------------------------------- 4. report
             self._check_cancel(rid)

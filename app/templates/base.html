@@ -17,9 +17,9 @@
   ('', [
     ('/', 'Overview', 'command', nav_counts.attention, 'Items that need attention', 'hot')]),
   ('Operations', [
-    ('/hunts', 'Hunts', 'hunt', nav_counts.hunts, 'Open hunts', ''),
-    ('/incidents', 'Incidents', 'incident', nav_counts.incidents, 'Open incidents', ''),
-    ('/findings', 'Findings', 'finding', nav_counts.findings, 'Findings without a human decision', ''),
+    ('/hunts?status=open', 'Hunts', 'hunt', nav_counts.hunts, 'Open hunts', ''),
+    ('/incidents?status=open', 'Incidents', 'incident', nav_counts.incidents, 'Open incidents', ''),
+    ('/findings?disposition=untriaged', 'Findings', 'finding', nav_counts.findings, 'Findings without a human decision', ''),
     ('/tell', 'Tell something', 'alert', 0, '', '')]),
   ('Investigate', [
     ('/reports', 'Report check', 'finding', 0, '', ''),
@@ -27,7 +27,7 @@
     ('/entities', 'Assets', 'entity', 0, '', ''),
     ('/intel', 'Threat intelligence', 'globe', 0, '', '')]),
   ('Knowledge', [
-    ('/detections', 'Detections', 'detection', nav_counts.detections, 'Detections in draft or review', ''),
+    ('/detections?status=awaiting_review', 'Detections', 'detection', nav_counts.detections, 'Detections in draft or review', ''),
     ('/methodology', 'Methodology', 'book', 0, '', '')]),
   ('AI & Tools', [
     ('/providers', 'Models', 'cpu', 0, '', ''),
@@ -62,8 +62,9 @@
           <div class="nav-section"{% if group %} data-group="{{ group }}"{% endif %}>
             {% if group %}<button class="nav-label" type="button" aria-expanded="true" aria-controls="nav-{{ loop.index }}">{{ group }}{{ icon('chevron-down') }}</button>{% endif %}
             <div class="nav-links"{% if group %} id="nav-{{ loop.index }}"{% endif %}>
-            {% for href, label, ico, count, count_title, tone in links if href in known %}
-            {% set active = current_path == '/' if href == '/' else current_path.startswith(href) %}
+            {% for href, label, ico, count, count_title, tone in links if href.split('?')[0] in known %}
+            {% set nav_path = href.split('?')[0] %}
+            {% set active = current_path == '/' if nav_path == '/' else current_path.startswith(nav_path) %}
             {% if active %}{% set here.group = group %}{% set here.page = label %}{% endif %}
             <a class="nav-link {{ 'active' if active }}" {% if active %}aria-current="page"{% endif %} href="{{ href }}">
               <span class="nav-ico" aria-hidden="true">{{ icon(ico) }}</span><span>{{ label }}</span>

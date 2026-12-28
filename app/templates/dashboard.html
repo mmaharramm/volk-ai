@@ -35,12 +35,12 @@
   </div>
 </section>
 {% endmacro %}
-{% macro figure(href, sign, label, n, id='', note='') %}<a class="figure" href="{{ href }}">{{ icon(sign) }}<span class="figure-label">{{ label }}</span><span class="figure-num">{{ n }}<small{% if id %} id="{{ id }}"{% endif %}>{{ note }}</small></span></a>{% endmacro %}
+{% macro figure(href, sign, label, n, id='', note='', scope='') %}<a class="figure" href="{{ href }}"{% if scope %} title="{{ scope }}"{% endif %}>{{ icon(sign) }}<span class="figure-label">{{ label }}</span><span class="figure-num">{{ n }}<small{% if id %} id="{{ id }}"{% endif %}>{{ note }}</small></span></a>{% endmacro %}
 <div class="figures">
-  {{ figure('/hunts', 'hunt', 'Open hunts', metrics.open_hunts) }}
-  {{ figure('/incidents', 'incident', 'Open incidents', metrics.open_incidents) }}
-  {{ figure('/findings', 'finding', 'Findings to decide', nav_counts.findings, 'figCritical') }}
-  {{ figure('/connectors', 'plug', 'Data sources', counts.connectors, 'figFailing', ('not tested' if counts.connectors_untested == counts.connectors else counts.connectors_untested ~ ' not tested') if counts.connectors_untested else '' if counts.connectors else 'None connected') }}
+  {{ figure('/hunts?status=open', 'hunt', 'Open hunts', metrics.open_hunts, scope='Open hunts in this workspace (all owners and stages)') }}
+  {{ figure('/incidents?status=open', 'incident', 'Open incidents', metrics.open_incidents, scope='Open incidents in this workspace (all owners and stages)') }}
+  {{ figure('/findings?disposition=untriaged', 'finding', 'Findings to decide', nav_counts.findings, 'figCritical', scope='Findings without a human decision in open cases') }}
+  {{ figure('/connectors', 'plug', 'Data sources', counts.all_connectors, 'figFailing', ('not tested' if counts.connectors_untested == counts.connectors and counts.connectors else counts.connectors_untested ~ ' of ' ~ counts.connectors ~ ' enabled not tested') if counts.connectors_untested else '' if counts.connectors else 'None enabled', scope='All data sources; the note counts enabled sources') }}
 </div>
 
 
@@ -121,29 +121,18 @@
   };
   const when = (x) => { const t = x.created_at || x.started_at; return t ? t.slice(0, 16).replace('T', ' ') + ' UTC' : ''; };
   const KIND = { undecided_findings: ['finding', 'findings'], injection_warnings: ['prompt injection warning', 'prompt injection warnings'], unhealthy_connectors: ['data source', 'data sources'], failed_runs: ['AI run', 'AI runs'], late_results: ['late result', 'late results'], cases_ready_to_close: ['case ready to close', 'cases ready to close'], detections_awaiting_review: ['detection', 'detections'] };
-  let all = false, generation = 0, testing = false;
-  async function load() {
-    if (testing) return;
-    const turn = ++generation, error = document.getElementById('attnError');
-    let a;
-    try { a = await V.api('/api/attention'); } catch (e) {
-      if (turn !== generation) return;
-      document.getElementById('attnFresh').textContent = '';
-      const previous = list.querySelector('.attn-row');
-      if (!previous) list.replaceChildren();
-      error.textContent = (previous ? 'Showing previous results. ' : '') + 'Could not refresh the action list. ' + e.message;
-      error.hidden = false;
-      return;
-    }
-    if (turn !== generation) return;
+  let all = false, generation = 0, testing = false, loadingMore = false, state = null, initial = {{ attention|tojson }};
+  function render(a) {
+    const error = document.getElementById('attnError');
     if (a.source_counts && a.source_counts.enabled !== SOURCES) {
       error.textContent = 'Enabled data sources have changed. Refresh this page for the latest counts.';
       error.hidden = false;
     } else error.hidden = true;
     V.fresh(document.getElementById('attnFresh'), a.generated_at);
-    document.getElementById('attnCount').textContent = Object.keys(KIND).map(k => [a.items.filter(x => x.kind === k).length, KIND[k]]).filter(x => x[0]).map(x => x[0] + ' ' + x[1][x[0] === 1 ? 0 : 1]).join(', ');
+    const counts = a.counts || {};
+    document.getElementById('attnCount').textContent = Object.keys(KIND).map(k => [counts[k] != null ? counts[k] : a.items.filter(x => x.kind === k).length, KIND[k]]).filter(x => x[0]).map(x => x[0] + ' ' + x[1][x[0] === 1 ? 0 : 1]).join(', ');
     const drafts = a.items.filter(x => x.kind === 'detections_awaiting_review');
-    const rows = a.items.filter(x => ROW[x.kind] && (drafts.length < 2 || x.kind !== 'detections_awaiting_review')).map(x => { const r = ROW[x.kind](x); return [TONE[x.level] || '', ...r.slice(0, 4), when(x), r[4]]; });
+    const rows = a.items.filter(x => ROW[x.kind] && (drafts.length < 2 || x.kind !== 'detections_awaiting_review')).map(x => { const r = ROW[x.kind](x); return [TONE[x.level] || '', ...r.slice(0, 4), when(x), r[4], x.kind === 'injection_warnings' ? x.evidence_id : '', x.kind]; });
     const cases = new Set(drafts.map(d => d.case_id)).size;
     if (drafts.length > 1) rows.push(['', drafts.length + ' detections awaiting decision', 'In ' + cases + (cases === 1 ? ' case' : ' cases'), '/detections', 'Review', '']);
     const show = all ? rows : rows.slice(0, LIMIT);
@@ -151,7 +140,10 @@
     const held = active && active.getAttribute('href');
     const heldTest = active && active.dataset.test;
     const more = active && active.id === 'attnMore';
-    list.innerHTML = rows.length ? show.map(r => ADMIN && r[6] ? '<div class="attn-row"><span class="sev-dot ' + r[0] + '" aria-hidden="true"></span><span><strong><a href="' + esc(r[3]) + '">' + esc(r[1]) + '</a></strong><small>' + esc(String(r[2]).slice(0, 200)) + '</small></span><time></time><button class="btn btn-sm" type="button" data-test="' + esc(r[6]) + '">Test again</button></div>' : '<a class="attn-row" href="' + esc(r[3]) + '"><span class="sev-dot ' + r[0] + '" aria-hidden="true"></span><span><strong>' + esc(r[1]) + '</strong><small>' + esc(String(r[2]).slice(0, 200)) + '</small></span><time>' + esc(r[5]) + '</time><span class="btn btn-sm" aria-hidden="true">' + r[4] + '</span></a>').join('') + (rows.length > show.length ? '<button class="btn btn-sm" type="button" id="attnMore">Show all ' + rows.length + '</button>' : '')
+    const button = rows.length > show.length
+      ? '<button class="btn btn-sm" type="button" id="attnMore" data-mode="expand">Show all ' + rows.length + '</button>'
+      : (a.has_more && a.next_offset != null ? '<button class="btn btn-sm" type="button" id="attnMore" data-mode="more">Load more (' + Math.max(0, (counts.total || a.items.length) - a.items.length) + ' remaining)</button>' : '');
+    list.innerHTML = rows.length ? show.map(r => r[7] === 'injection_warnings' ? '<div class="attn-row"><span class="sev-dot ' + r[0] + '" aria-hidden="true"></span><span><strong><a href="' + esc(r[3]) + '">' + esc(r[1]) + '</a></strong><small>' + esc(String(r[2]).slice(0, 200)) + '</small></span><time>' + esc(r[5]) + '</time><button class="btn btn-sm" type="button" data-review="' + esc(r[6]) + '">Mark reviewed</button></div>' : ADMIN && r[6] ? '<div class="attn-row"><span class="sev-dot ' + r[0] + '" aria-hidden="true"></span><span><strong><a href="' + esc(r[3]) + '">' + esc(r[1]) + '</a></strong><small>' + esc(String(r[2]).slice(0, 200)) + '</small></span><time></time><button class="btn btn-sm" type="button" data-test="' + esc(r[6]) + '">Test again</button></div>' : '<a class="attn-row" href="' + esc(r[3]) + '"><span class="sev-dot ' + r[0] + '" aria-hidden="true"></span><span><strong>' + esc(r[1]) + '</strong><small>' + esc(String(r[2]).slice(0, 200)) + '</small></span><time>' + esc(r[5]) + '</time><span class="btn btn-sm" aria-hidden="true">' + r[4] + '</span></a>').join('') + button
       : (a.source_counts?.enabled ?? SOURCES) ? '<p class="attn-clear">No pending items in this queue.</p>' : '<p class="attn-clear">Volk can\'t see anything yet. Connect a data source.</p>';
     if (active) {
       const match = more ? document.getElementById('attnMore') :
@@ -169,10 +161,54 @@
       ff.textContent = c.failed ? c.failed + ' failed' : c.untested ? c.untested + ' not tested' : '';
     }
     const n = document.getElementById('srcFailing'), ul = document.getElementById('srcList');
-    if (n && a.source_counts?.enabled === SOURCES) { n.textContent = a.unhealthy_connectors.length; n.className = a.unhealthy_connectors.length ? 'text-danger' : ''; ul.hidden = !a.unhealthy_connectors.length; ul.innerHTML = a.unhealthy_connectors.map(c => '<li>' + esc(c.name) + '</li>').join(''); }
+    const unhealthy = counts.unhealthy_connectors != null ? counts.unhealthy_connectors : a.unhealthy_connectors.length;
+    if (n && a.source_counts?.enabled === SOURCES) { n.textContent = unhealthy; n.className = unhealthy ? 'text-danger' : ''; ul.hidden = !unhealthy; ul.innerHTML = a.unhealthy_connectors.map(c => '<li>' + esc(c.name) + '</li>').join(''); }
+  }
+  async function load() {
+    if (testing || loadingMore) return;
+    const turn = ++generation, error = document.getElementById('attnError');
+    let a;
+    if (initial) { a = initial; initial = null; }
+    else try { a = await V.api('/api/attention'); } catch (e) {
+      if (turn !== generation) return;
+      document.getElementById('attnFresh').textContent = '';
+      const previous = list.querySelector('.attn-row');
+      if (!previous) list.replaceChildren();
+      error.textContent = (previous ? 'Showing previous results. ' : '') + 'Could not refresh the action list. ' + e.message;
+      error.hidden = false;
+      return;
+    }
+    if (turn !== generation) return;
+    state = a; all = false; render(a);
+  }
+  async function loadMore(offset) {
+    if (loadingMore || !state || offset == null) return;
+    loadingMore = true;
+    const turn = generation;
+    try {
+      const p = await V.api('/api/attention?limit=' + encodeURIComponent(state.limit || 100) + '&offset=' + encodeURIComponent(offset));
+      if (turn !== generation) return;
+      state.items = state.items.concat(p.items || []);
+      state.has_more = !!p.has_more; state.next_offset = p.next_offset;
+      ['unhealthy_connectors', 'undecided_findings', 'failed_runs', 'late_results', 'injection_warnings', 'cases_ready_to_close', 'detections_awaiting_review'].forEach(k => {
+        if (Array.isArray(p[k]) && p[k].length) state[k] = (state[k] || []).concat(p[k]);
+      });
+      all = true; render(state);
+    } catch (ex) { V.toast('Could not load more items. ' + ex.message, 'err'); }
+    loadingMore = false;
   }
   list.addEventListener('click', async (e) => {
-    if (e.target.id === 'attnMore') { all = true; load(); return; }
+    if (e.target.id === 'attnMore') {
+      if (e.target.dataset.mode === 'more') { await loadMore(state ? state.next_offset : null); return; }
+      all = true; if (state) render(state); return;
+    }
+    const review = e.target.closest('[data-review]');
+    if (review) {
+      review.disabled = true;
+      try { await V.api('/api/evidence/' + encodeURIComponent(review.dataset.review) + '/injection-review', 'POST', {}); V.toast('Injection warning marked reviewed.', 'ok'); }
+      catch (ex) { V.toast(ex.message, 'err'); }
+      review.disabled = false; load(); return;
+    }
     const b = e.target.closest('[data-test]'); if (!b) return;
     if (testing) return;
     testing = true;
