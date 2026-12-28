@@ -51,10 +51,26 @@ def start(tmp_path, code="import app.config", **env):
                           env={**os.environ, "VOLK_DATA_DIR": str(tmp_path / "data"), **env}, timeout=60)
 
 
-@pytest.mark.parametrize("mode,ok", [("read_only", True), ("", True), (" READ_ONLY ", True), ("response_enabled", False), ("rw", False)])
-def test_unsupported_execution_mode_stops_the_start(tmp_path, mode, ok):
-    out = start(tmp_path, VOLK_EXECUTION_MODE=mode)
-    assert (out.returncode == 0) is ok and (ok or "read-only" in out.stderr)
+@pytest.mark.parametrize("mode,expected", [("read_only", "read_only"), ("", "read_only"), (" READ_ONLY ", "read_only"), ("response_enabled", "response_enabled"), ("rw", "read_only")])
+def test_execution_mode_is_configurable_with_safe_fallback(tmp_path, mode, expected):
+    out = start(tmp_path, "from app.config import settings; print(settings.execution_mode)", VOLK_EXECUTION_MODE=mode)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == expected
+
+
+def test_response_enabled_mode_is_reported_by_healthz(tmp_path):
+    code = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.db import Store\n"
+        "from app.main import create_app\n"
+        "from app.seed import ensure_defaults\n"
+        "s = Store(); ensure_defaults(s)\n"
+        "c = TestClient(create_app(s))\n"
+        "print(c.get('/healthz').json()['execution_mode'])\n"
+    )
+    out = start(tmp_path, code, VOLK_EXECUTION_MODE="response_enabled")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "response_enabled"
 
 
 def test_data_is_private_to_the_user(tmp_path):

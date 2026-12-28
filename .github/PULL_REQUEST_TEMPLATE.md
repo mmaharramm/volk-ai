@@ -4,7 +4,7 @@ Describe the change and the problem it solves.
 
 ## Safety and evidence checklist
 
-- [ ] Read-only boundary preserved (no write/containment/deployment methods added).
+- [ ] Action guard preserved (no write/containment execution added; `read_only` remains the default).
 - [ ] Evidence, citations, coverage labels and uncertainty stay honest; no empty/partial result is promoted to proof of absence.
 - [ ] Tests added/updated (including custom HTTP coverage/completion cases when relevant).
 - [ ] Docs updated when behaviour, integrations or security boundaries change.

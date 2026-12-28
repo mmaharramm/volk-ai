@@ -11,7 +11,7 @@ services:
       VOLK_DATA_DIR: /data
       VOLK_BIND: 0.0.0.0
       VOLK_PORT: 8765
-      VOLK_EXECUTION_MODE: read_only
+      VOLK_EXECUTION_MODE: ${VOLK_EXECUTION_MODE:-read_only}
     volumes:
       - volk_data:/data
     restart: unless-stopped

@@ -12,7 +12,7 @@ from .db import Store
 from .seed import ensure_defaults
 from .users import UserError, accounts_in_use, add_user, change_user, list_users
 
-cli = typer.Typer(add_completion=False, help="Volk - evidence-first threat hunting & incident response harness (read-only).")
+cli = typer.Typer(add_completion=False, help="Volk - evidence-first threat hunting & incident response harness.")
 console = Console()
 
 

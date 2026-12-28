@@ -242,7 +242,7 @@ def test_password_auth_when_enabled(monkeypatch, store):
         object.__setattr__(settings, "password", None)
 
 
-def test_execution_mode_refuses_write():
+def test_execution_mode_defaults_to_read_only():
     from app.config import Settings
     # Default settings load env at import; constructing a fresh Settings reads current env (read_only/unset).
     s = Settings()

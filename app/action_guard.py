@@ -1,15 +1,16 @@
-"""Containment / write-action guard (read-only in v0.1).
+"""Containment / write-action guard (read-only by default).
 
 Design principle: the AI can *recommend* an action, but it can never execute one.
 No connector in v0.1 implements a write method. This module is the independent
-policy point for future response capabilities and exists now so the refusal is
-explicit, testable and visible in the UI.
+policy point for response capabilities; `read_only` is the default execution
+mode and `response_enabled` enables the policy-evaluation path without adding
+any write capability or execution path.
 
 If a future version enables write actions, every action must pass all gates
 below (defence in depth):
 
-1. Explicit deployment mode: ``VOLK_EXECUTION_MODE=response_enabled`` (not
-   supported in v0.1; startup refuses any non-read-only mode).
+1. Explicit deployment mode: ``VOLK_EXECUTION_MODE=response_enabled`` (default
+   is ``read_only``; v0.1 still registers no write capabilities or executor).
 2. Requestor: a named person, never an AI.
 3. Approval as the team has set it. By default one person decides alone, also
    about their own request. A team can ask for one to three approvals by other
@@ -130,9 +131,13 @@ class ActionGuard:
                 "step_up_confirmation": True,
             },
             "note": (
-                "Volk v0.1 is read-only. AI and analysts can write response recommendations; "
+                "Volk is running in read-only mode. AI and analysts can write response recommendations; "
                 "no connector exposes a containment or write method. Future write actions must pass "
                 "the approval policy of the team and cannot be approved by an AI."
+                if not self.writes_enabled
+                else "Response policy evaluation is enabled, but no write capabilities are registered in "
+                "this build. Volk never executes containment; approved requests still require manual "
+                "execution in the source platform and cannot be approved by an AI."
             ),
         }
 

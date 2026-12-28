@@ -29,7 +29,7 @@ app/coverage.py        ATT&CK/data-source coverage row derivation and counts
 app/notify.py          Signed outbound webhook channels, delivery log and retry
 app/templates_lib.py   Built-in hunt templates
 app/reports.py         Audience filtering + Markdown export + citation sanitizer + run-outcome banner + counterevidence/quotes
-app/action_guard.py    Read-only mode + approval policy for future containment
+app/action_guard.py    Execution mode + approval policy for response actions (no write execution)
 app/hiding.py          hides passwords, keys and tokens in what leaves Volk
 app/team_secrets.py    the team's own words and formats to hide, checked before they are saved
 app/security.py        Fernet secret box, session auth, CSRF token helpers, hashing, IDs

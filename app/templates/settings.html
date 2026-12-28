@@ -99,10 +99,10 @@
   </section>
 
   <section class="card" id="guard">
-    <div class="card-head"><h2>Response actions</h2><span class="guard-stamp">{{ icon("shield") }} Read-only is enforced in code</span></div>
+    <div class="card-head"><h2>Response actions</h2><span class="guard-stamp">{{ icon("shield") }} {% if guard.writes_enabled %}Response policy enabled{% else %}Read-only mode{% endif %}</span></div>
     <div class="guard-state">
       {{ icon("lock") }}
-      <div><strong>Execution mode: {{ execution_mode.replace('_', ' ') }}</strong><p class="muted small">Write capabilities registered: <strong>{{ guard.registered_write_capabilities }}</strong>. Volk v0.1 cannot isolate hosts, kill processes, quarantine files, disable users, revoke sessions, block indicators or create exclusions. There is no hidden button and no AI tool for it.</p></div>
+      <div><strong>Execution mode: {{ execution_mode.replace('_', ' ') }}</strong><p class="muted small">Write capabilities registered: <strong>{{ guard.registered_write_capabilities }}</strong>.{% if guard.writes_enabled %} Response policy checks are enabled, but this build registers no write capabilities, so response recommendations still require a human to execute them in the source platform.{% else %} Volk is running read-only. No containment action can execute; response recommendations still require a human to execute them in the source platform.{% endif %}</p></div>
     </div>
     <h3>How this is enforced</h3>
     <ul class="clean-list small">
@@ -131,9 +131,9 @@
     </form>
     {% else %}<p class="muted small">Only an admin can change the approval policy.</p>{% endif %}
     <details class="more"><summary>Requirements for a future containment feature (not implemented)</summary>
-    <p class="muted small">The independent policy module <code>app/action_guard.py</code> already defines what a future write action would have to pass. None of it is executable in v0.1.</p>
+    <p class="muted small">The independent policy module <code>app/action_guard.py</code> already defines what a future write action would have to pass. Configure <code>VOLK_EXECUTION_MODE=response_enabled</code> to enable the policy checks; no write capabilities are registered or executable in v0.1.</p>
     <div class="policy-grid">
-      <div class="policy-item"><span>1</span><strong>Explicit deployment mode</strong><small>Separate opt-in; startup refuses anything other than read-only today.</small></div>
+      <div class="policy-item"><span>1</span><strong>Explicit deployment mode</strong><small>Set <code>VOLK_EXECUTION_MODE=response_enabled</code>; <code>read_only</code> is the default. No write capabilities are registered in v0.1.</small></div>
       <div class="policy-item"><span>2</span><strong>Named requestor</strong><small>A named person requests containment, never an AI.</small></div>
       <div class="policy-item"><span>3</span><strong>Approval policy</strong><small>One person alone by default, or the team's own approval workflow; the AI cannot approve.</small></div>
       <div class="policy-item"><span>4</span><strong>Target grounded in evidence</strong><small>Target must exist in the incident's evidence graph.</small></div>

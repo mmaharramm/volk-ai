@@ -98,6 +98,12 @@ def test_a_team_can_ask_for_approval_by_others():
     assert not guard.evaluate(_request(approved_by=(("bob", "manager"), ("eve", "admin")), approval_ids=("A1", "A1")), policy=two)["allowed"]
 
 
+def test_response_enabled_mode_summary_is_clear():
+    s = ActionGuard("response_enabled").summary()
+    assert s["execution_mode"] == "response_enabled" and s["writes_enabled"] is True
+    assert s["registered_write_capabilities"] == 0 and "no write capabilities" in s["note"].lower()
+
+
 def test_connectors_have_no_write_methods():
     for cls in (MockConnector, CrowdStrikeNGSIEMConnector, DefenderConnector, ElasticConnector):
         public = {name for name in dir(cls) if not name.startswith("_")}

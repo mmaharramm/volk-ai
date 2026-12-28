@@ -1,10 +1,10 @@
-<p align="center"><img src="docs/brand/volk-watch.png" width="100%" alt="Volk — evidence-first threat hunting and incident response"></p>
+<p align="center"><img src="docs/brand/volk-watch.png" width="100%" alt="VOLK — self-hosted defensive AI framework for threat hunting and incident response"></p>
 
 # Volk
 
-**Volk is a self-hosted threat-hunting and incident-response workspace that keeps evidence, uncertainty, coverage gaps and human decisions together.**
+**Volk is a self-hosted defensive AI framework for threat hunting and incident response, built to counter AI-powered attacks. It keeps evidence, uncertainty, coverage gaps and human decisions together.**
 
-> **Version 0.1.0.** Volk is self-hosted software you deploy on your own machine or server. It is **read-only by default**; configure data sources, models, skills, roles and integrations to fit your workflow. It does not replace analyst judgement, and is not a compliance-certified product. Built-in connectors follow vendor documentation and are tested against mocked fixtures; validate them against your own tenant before relying on them for live investigations.
+> **Version 0.1.0.** Volk is self-hosted software you deploy on your own machine or server. It is **read-only by default**; configure data sources, models, skills, roles and integrations to fit your workflow, or set `VOLK_EXECUTION_MODE=response_enabled` to enable the response-policy path. This build still registers no write capabilities and never executes containment. It does not replace analyst judgement, and is not a compliance-certified product. Built-in connectors follow vendor documentation and are tested against mocked fixtures; validate them against your own tenant before relying on them for live investigations.
 
 Volk is strongest when a search comes back empty. It shows what was searched, what the log source could or could not confirm, what argues for and against a conclusion, and what a person decided. A person closes a case; the AI cannot.
 
@@ -61,7 +61,7 @@ Do not bind Volk to `0.0.0.0` without TLS authentication and a reverse proxy. Se
 | `VOLK_PORT` | `8765` | Web port. In Compose this also selects the published host port. |
 | `VOLK_PASSWORD` | unset | Optional shared operator password before accounts exist. After the first account is created it signs nobody in. |
 | `VOLK_SECRET_KEY` | auto-generated in `data/secret.key` | Fernet key for encrypting stored secrets. |
-| `VOLK_EXECUTION_MODE` | `read_only` | Must remain `read_only` in v0.1; startup refuses anything else. |
+| `VOLK_EXECUTION_MODE` | `read_only` | `read_only` or `response_enabled`. `response_enabled` enables the response-policy/approval checks; no write capabilities are registered in v0.1, so containment is never executed. Unknown values fall back to `read_only`. |
 | `VOLK_MAX_QUERY_ROWS` | `200` | Per-query row cap. |
 | `VOLK_MAX_MODEL_CALLS` | `12` | Per-run model-call budget. Too few calls skip follow-up/challenge stages and leave the case inconclusive. |
 | `VOLK_MAX_QUERIES` | `8` | Per-run query budget. |
@@ -156,7 +156,7 @@ Before any live run, know what leaves the local server:
 - **Local data:** `data/volk.db` stores cases, evidence, the entity index and audit logs; `data/secret.key` decrypts stored credentials. Back up and protect the whole data folder like a password.
 - **Voice dictation:** optional, local-only when configured with Whisper; audio is sent to Volk's own server, transcribed by the local process, deleted immediately and never stored. OS dictation such as Superwhisper works without server configuration. See [docs/VOICE.md](docs/VOICE.md).
 
-**Safety boundary:** in v0.1 no connector has a write method, SQLite forces `read_only=1`, startup refuses any execution mode except `read_only`, and the policy guard blocks write/DDL/response syntax and write-like MCP tools. Configuration, not Volk, enforces the permissions of custom HTTP endpoints and MCP servers. See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model.
+**Safety boundary:** in v0.1 no connector has a write method, SQLite forces `read_only=1`, `VOLK_EXECUTION_MODE` defaults to `read_only` (or accepts `response_enabled` to enable response-policy checks; unknown values fall back to `read_only`), zero write capabilities are registered, and the policy guard blocks write/DDL/response syntax and write-like MCP tools. Configuration, not Volk, enforces the permissions of custom HTTP endpoints and MCP servers. See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model.
 
 ## Known limitations
 

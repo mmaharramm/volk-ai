@@ -1,10 +1,10 @@
 # Security policy
 
-Volk is a defensive harness that runs **read-only by default** and does not include containment, blocking, isolation or other write actions in v0.1. Please read [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and controls.
+Volk is a defensive harness that runs **read-only by default**. `VOLK_EXECUTION_MODE=response_enabled` enables the response-policy path, but v0.1 registers no write capabilities and never executes containment, blocking, isolation or other write actions. Please read [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and controls.
 
 ## Reporting a vulnerability
 
-Do **not** open a public issue with vulnerability details. Use the repository's private GitHub Security Advisory feature (**Security → Report a vulnerability**) or the maintainers' monitored private contact once it is published with the repository. If the private reporting form is not available yet, open only a minimal public issue asking for a private channel and do not include exploit details, real tenant data, secrets or third-party targets.
+Do **not** open a public issue with vulnerability details. Report privately through GitHub's Security Advisory form (**Security → Report a vulnerability**) or email the maintainer at `307980105+mmaharramm@users.noreply.github.com`.
 
 Include:
 

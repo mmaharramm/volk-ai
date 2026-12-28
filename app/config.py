@@ -32,7 +32,8 @@ class Settings:
     port: int = int(os.getenv("VOLK_PORT", "8765"))
     password: str | None = os.getenv("VOLK_PASSWORD") or None
     secret_key: str | None = os.getenv("VOLK_SECRET_KEY") or None
-    # Only "read_only" exists. Any other value stops the start, see below.
+    # read_only is the default. response_enabled enables the response-policy
+    # evaluation path; unknown values fall back to read_only.
     execution_mode: str = os.getenv("VOLK_EXECUTION_MODE", "").strip().lower() or "read_only"
     max_query_rows: int = int(os.getenv("VOLK_MAX_QUERY_ROWS", "200"))
     max_evidence_rows_sent: int = int(os.getenv("VOLK_MAX_EVIDENCE_ROWS_SENT", "40"))
@@ -43,6 +44,8 @@ class Settings:
     default_budget: dict = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
+        if self.execution_mode not in ("read_only", "response_enabled"):
+            object.__setattr__(self, "execution_mode", "read_only")
         object.__setattr__(self, "default_budget", {
             "max_model_calls": int(os.getenv("VOLK_MAX_MODEL_CALLS", "12")),
             "max_queries": int(os.getenv("VOLK_MAX_QUERIES", "8")),
@@ -68,14 +71,6 @@ class Settings:
 
 
 settings = Settings()
-
-# v0.1 deliberately refuses any non-read-only execution mode. There is no code
-# path that calls a containment API. See app/action_guard.py and docs/SECURITY.md.
-if settings.execution_mode != "read_only":
-    raise RuntimeError(
-        "Volk v0.1 is read-only. VOLK_EXECUTION_MODE must be 'read_only'; "
-        "response actions are recommendations only and are not implemented."
-    )
 
 DATA_DIR = settings.data_dir
 DATA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)

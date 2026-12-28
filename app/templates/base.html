@@ -6,7 +6,7 @@
   <title>{% block title %}{{ app_name }}{% endblock %} · {{ app_name }}</title>
   <meta name="csrf-token" content="{{ csrf_token }}">
   {% if accounts %}<meta name="volk-user" content="{{ signed_in_as }}">{% endif %}
-  <meta name="description" content="Volk — evidence-first, read-only threat hunting and incident response.">
+  <meta name="description" content="Volk — self-hosted defensive AI framework for threat hunting and incident response, built to counter AI-powered attacks.">
   <link rel="icon" href="{{ url_for('static', path='favicon.ico') }}" sizes="any">
   <link rel="icon" href="{{ url_for('static', path='favicon.png') }}" type="image/png">
   {% include "_theme_boot.html" %}  <link rel="preload" href="{{ url_for('static', path='fonts/geist-latin-wght-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
@@ -108,7 +108,11 @@
             {{ icon('search') }}<span class="lbl">Search</span><kbd>Ctrl K</kbd>
           </button>
           {# One place for the guard: what it means stands in the title and is read out. #}
-          <a class="mode-chip" href="/settings#guard" title="Response actions are disabled. The AI can recommend, never execute.">{{ icon('lock') }}<span>Read-only<span class="sr-only">. Response actions are disabled. The AI can recommend, never execute.</span></span></a>
+          {% if read_only %}
+          <a class="mode-chip" href="/settings#guard" title="Read-only mode is enabled. The AI can recommend, never execute.">{{ icon('lock') }}<span>Read-only<span class="sr-only">. Response actions are disabled. The AI can recommend, never execute.</span></span></a>
+          {% else %}
+          <a class="mode-chip" href="/settings#guard" title="Response policy mode is enabled. No write capabilities are registered; the AI can recommend, never execute.">{{ icon('shield') }}<span>Response policy<span class="sr-only">. No write capabilities are registered. The AI can recommend, never execute.</span></span></a>
+          {% endif %}
           {% include "_appearance.html" %}
         </div>
       </header>

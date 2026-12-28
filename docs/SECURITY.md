@@ -7,7 +7,7 @@ Volk is a defensive analyst-assistance harness. It reads telemetry and produces 
 | Asset | Threat | Control |
 |---|---|---|
 | Tenant telemetry and API credentials | Leakage to an unintended model or via logs/UI | Fernet encryption at rest; API returns masked values only; localhost bind; optional password auth |
-| Tenant environment | Accidental or injected containment/write action | Read-only mode locked at startup; connectors have no write methods; model output is never mapped to write calls; no UI/API for containment execution; query/tool policy guard (`app/policy.py`) refuses write/DDL/response syntax and write-like MCP tool names; per-case deny constraints can be enforced on query/tool input |
+| Tenant environment | Accidental or injected containment/write action | Execution mode defaults to `read_only` and validates `read_only`/`response_enabled`; connectors have no write methods; model output is never mapped to write calls; no write capabilities are registered and no containment execution path exists; query/tool policy guard (`app/policy.py`) refuses write/DDL/response syntax and write-like MCP tool names; per-case deny constraints can be enforced on query/tool input |
 | Investigation data at rest | Raw evidence, findings, entity index and usage ledger in local SQLite | Localhost bind, optional password session, file permissions; no telemetry leaves except configured providers/connectors/MCP; case export contains raw evidence and should be handled as sensitive |
 | Investigation conclusions | False positives / hallucinated evidence / confirmation bias | Evidence IDs required; invalid citations removed & warned; findings without evidence demoted to inconclusive; benign control queries in plans; skeptics prompts |
 | Prompt integrity | Prompt injection through logs, MCP output, TI records, file names, alert fields | Untrusted-evidence framing in system and user prompts; JSON-only outputs; harness owns tools/state; no tool call chosen directly by evidence text without policy check |
@@ -20,19 +20,19 @@ Volk is a defensive analyst-assistance harness. It reads telemetry and produces 
 
 Out of scope for v0.1: hostile local administrators, compromised host OS, malicious browser extensions, side-channel attacks, supply-chain compromise of Python dependencies, multi-tenant isolation, and legal/compliance certification.
 
-## 2. Read-only enforcement (containment guard)
+## 2. Read-only default and containment guard
 
 The containment concern is addressed at multiple independent layers:
 
-1. **Startup guard.** `app/config.py` raises `RuntimeError` if `VOLK_EXECUTION_MODE` is anything other than `read_only`. There is no supported write mode in v0.1.
+1. **Execution mode.** `VOLK_EXECUTION_MODE` defaults to `read_only`; `response_enabled` enables the response-policy evaluation path. Unknown values fall back to `read_only`. In both modes v0.1 registers zero write capabilities and has no containment execution path.
 2. **No write code.** Every connector in `app/connectors.py` implements only `test()` and `run_query()`. No method exists for isolate, block, quarantine, kill, disable, delete, update or exclusion. The QA test `test_connectors_have_no_write_methods` asserts forbidden names are absent.
 3. **Schema / repository guard.** The `connectors` table defaults `read_only=1`; `update_connector` forces `read_only=1` and the API never accepts a change to it. `manual_query` refuses a connector not marked read-only.
 4. **Workflow boundary.** The AI workflow has no code path that calls a write method. Response actions are plain recommendation dictionaries with `executed: false` and `requires_human_authorisation: true`. Test `test_no_action_executed` checks this in every offline regression scenario.
 5. **Detection approval is not deployment.** Approving a detection proposal only records a human review decision (`approved_for_deployment`) in the local DB. No CrowdStrike/Defender/Splunk/Elastic write API is called.
 6. **Query and tool policy guard (defence-in-depth).** `app/policy.py` screens query text before connector calls and in Query Lab for write/DDL statements, chained writes, Kusto management commands and write/response pipe stages (`| delete`, `| collect`, `| outputlookup`, `| rtr`, `| sendalert`, etc.). MCP tool names containing write/response/deployment verbs are refused even if a server marks them read-only; MCP arguments and queries are also checked against enforced per-case deny constraints. Blocked attempts are audited and never executed. Because real connectors expose no write method, this guard can only reduce risk further; it is not the sole control. `POST /api/policy/check` performs the same check without executing anything.
 7. **One view; permissions are separate.** There are no audience views: every account sees the full workspace. Roles and per-area permissions control what an account may change, never what a case shows. No permission unlocks a containment action.
-8. **Approval policy for future containment.** `app/action_guard.py` defines the contract any future containment capability must satisfy. It is deny-by-default; in v0.1 every request returns `read_only_mode` regardless of role or approvals. The future policy requires:
-   - explicit `response_enabled` deployment mode (not implemented);
+8. **Approval policy for future containment.** `app/action_guard.py` defines the contract any future containment capability must satisfy. It is deny-by-default; in `read_only` mode every request returns `read_only_mode`, while `response_enabled` evaluates the policy gates and can return only `approved_for_manual_execution` (never an execution; `executed: false`). No write capabilities are registered in v0.1. The policy requires:
+   - explicit `response_enabled` deployment mode (default is `read_only`; no executor exists);
    - a named person as requestor, never an AI;
    - the approval the team has set (`approval_policy`): by default one person decides alone, also about their own request; a team can ask for one to three approvals by other people with chosen roles. Never an AI. A damaged setting asks for three admins;
    - target present in the case evidence graph;

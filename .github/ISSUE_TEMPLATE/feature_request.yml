@@ -46,5 +46,5 @@ body:
     attributes:
       label: Confirmation
       options:
-        - label: This request does not require write/containment actions or hidden data exfiltration.
+        - label: This request preserves the action guard and does not add hidden write/containment execution or data exfiltration.
           required: true

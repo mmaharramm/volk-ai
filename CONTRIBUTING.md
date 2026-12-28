@@ -4,7 +4,7 @@ Thanks for helping build an evidence-first defensive harness.
 
 ## Ground rules
 
-1. **Read-only until explicitly redesigned.** Do not add write, isolate, block, quarantine, delete, exclusion or credential-change methods to connectors, tools or the workflow. Containment is out of scope for v0.1.
+1. **Read-only by default in v0.1.** `response_enabled` enables the response-policy checks but adds no write capability or execution path. Without an explicit design and security review, do not add write, isolate, block, quarantine, delete, exclusion or credential-change methods to connectors, tools or the workflow. Containment is out of scope for v0.1.
 2. **No model-controlled execution.** Models may propose plans, queries, findings and recommendations. The harness owns state, budgets, tool policy, evidence and stage gates.
 3. **Evidence or it did not happen.** New finding/claim fields must preserve evidence citations. Do not loosen citation validation without tests.
 4. **Default-deny for tools.** New MCP or external tool integrations start denied and must be read-only.

@@ -347,7 +347,7 @@ def create_app(store: Store | None = None) -> FastAPI:
             "version": settings.version,
             "workspace_name": ws,
             "ai_paused": ai_paused(store), "can_confirm_ai": bool(getattr(request.state, "admin", False)),
-            "read_only": True,
+            "read_only": settings.execution_mode == "read_only",
             "execution_mode": settings.execution_mode,
             "csrf_token": request.state.csrf_token,
             "auth_required": auth_manager.required or accounts_in_use(store), "accounts": accounts_in_use(store), "signed_in_as": current_actor.get(), "may": getattr(request.state, "may", dict.fromkeys(AREAS, True)), "may_configure": getattr(request.state, "admin", True),
@@ -473,7 +473,7 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     @app.get("/healthz")
     def healthz():
-        return {"ok": True, "app": settings.app_name, "version": settings.version, "execution_mode": "read_only", "time": utcnow()}
+        return {"ok": True, "app": settings.app_name, "version": settings.version, "execution_mode": settings.execution_mode, "time": utcnow()}
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "/"):

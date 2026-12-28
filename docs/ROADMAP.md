@@ -41,9 +41,9 @@ v0.1 deliberately ships a complete, read-only vertical slice rather than broad s
 
 ## 6. Response actions (deliberately last)
 
-Containment remains **out of scope** until the read-only product is independently validated and the policy contract is implemented and audited:
+Containment execution remains **out of scope** until the response product is independently validated and the policy contract is implemented and audited:
 
-- explicit `response_enabled` mode (separate build/deployment);
+- `response_enabled` policy mode is configurable (`VOLK_EXECUTION_MODE=response_enabled`), but no write capabilities or execution path are implemented in v0.1;
 - approval requests with real identities (the policy exists: one person by default, a team workflow if set);
 - target grounded in evidence, allow-list, blast-radius limits, expiry, dry-run and rollback;
 - append-only audit and immediate revocation;
