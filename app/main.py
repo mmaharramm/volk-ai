@@ -10,13 +10,13 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import Body, FastAPI, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
 from . import agent_activity, ai_tools, report_check, report_files, skills, team_secrets, tell_chat, voice
-from .action_guard import POLICY_KEY, action_guard, clean_policy, stored_policy
+from .action_guard import POLICY_KEY, ActionRequest, action_guard, clean_policy, stored_policy
 from .assurance import question_of, short_answer
 from .config import settings
 from .connectors import CONNECTOR_KINDS, QUERY_LANGUAGES, build_connector, test_connector
@@ -54,7 +54,11 @@ from .methodology import (
     priority_band,
 )
 from .notify import (
+    BLOCK_REASONS as NOTIFY_BLOCK_REASONS,
     EVENTS as NOTIFY_EVENTS,
+    delivery_block_reason as notify_delivery_block,
+    resend_delivery as notify_resend_delivery,
+    retry_block_reason as notify_retry_block,
     retry_delivery,
     send_test as notify_send_test,
     validate_events as validate_notify_events,
@@ -80,6 +84,7 @@ from .security import (
     utcnow,
     hash_value,
     local_path,
+    parse_ts,
 )
 from . import default_skills
 from .seed import ensure_defaults
@@ -95,6 +100,7 @@ from .services import (
     record_test,
     advance_phase,
     ask_case,
+    attention_counts,
     attention_summary,
     case_coverage,
     case_export_bundle,
@@ -119,6 +125,7 @@ from .services import (
     set_outcome,
     record_finding,
     record_plan,
+    review_injection_warning,
     triage_finding,
     write_report,
     update_case_fields,
@@ -135,9 +142,9 @@ STATIC_DIR = ROOT / "static"
 TEMPLATES_DIR = ROOT / "templates"
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-PUBLIC_PATHS = {"/login", "/logout", "/healthz", "/api/session"}
-WITHOUT_PASSWORD = {"/setup", "/healthz"}  # all that answers before the first account exists
-BEFORE_NEW_PASSWORD = {"/password", "/logout", "/healthz", "/api/account/password", "/api/session"}
+PUBLIC_PATHS = {"/login", "/logout", "/healthz", "/readyz", "/api/session"}
+WITHOUT_PASSWORD = {"/setup", "/healthz", "/readyz"}  # all that answers before the first account exists
+BEFORE_NEW_PASSWORD = {"/password", "/logout", "/healthz", "/readyz", "/api/account/password", "/api/session"}
 TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled", "interrupted"}
 
 
@@ -283,10 +290,36 @@ def case_retention_days(store: Store) -> int:
     return days if 0 <= days <= 3650 else 0
 
 
+def workspace_readiness(store: Store) -> dict[str, Any]:
+    """Workspace readiness for orchestrators: distinct from liveness (/healthz).
+
+    Checks that the SQLite file accepts a write lock, has the core tables and passes a quick
+    integrity check. A model or data source being unreachable does not change this answer.
+    """
+    checks = {"database_writable": False, "schema_ready": False, "integrity_ok": False}
+    try:
+        with store.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("ROLLBACK")
+            checks["database_writable"] = True
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+            checks["schema_ready"] = {"cases", "evidence", "audit_log", "runs", "settings"} <= tables
+            row = conn.execute("PRAGMA quick_check(1)").fetchone()
+            checks["integrity_ok"] = bool(row and row[0] == "ok")
+        ready = all(checks.values())
+        return {"ok": ready, "ready": ready, "app": settings.app_name, "version": settings.version,
+                "execution_mode": settings.execution_mode, "checks": checks, "time": utcnow()}
+    except Exception as exc:  # noqa: BLE001 - readiness reports the failure instead of crashing
+        return {"ok": False, "ready": False, "app": settings.app_name, "version": settings.version,
+                "execution_mode": settings.execution_mode, "checks": checks, "error": str(exc)[:200], "time": utcnow()}
+
+
 def create_app(store: Store | None = None) -> FastAPI:
     store = store or Store()
-    # Runs still marked running belong to a previous process; mark them interrupted before serving.
-    store.mark_interrupted_runs()
+    # Runs still marked running belong to a previous process. Runs with durable checkpoints are recovered below;
+    # older or non-resumable rows are marked interrupted before serving.
+    resumable = store.resumable_running_runs()
+    store.mark_interrupted_runs(exclude=set(resumable))
     ensure_defaults(store)
     pack, pack_problems = default_skills.install(store)
     wf = Workflow(store)
@@ -340,7 +373,7 @@ def create_app(store: Store | None = None) -> FastAPI:
             n_inc = conn.execute("SELECT COUNT(*) AS n FROM cases WHERE kind='incident' AND status='open'").fetchone()["n"]
             n_det = conn.execute("SELECT COUNT(*) AS n FROM detections WHERE status IN ('draft','in_review')").fetchone()["n"]
             n_find = conn.execute("SELECT COUNT(*) AS n FROM findings f JOIN cases c ON c.id = f.case_id AND c.status = 'open' WHERE COALESCE(f.human_disposition,'') = '' AND " + NOT_HANDED_OVER).fetchone()["n"]
-        n_attention = attention_summary(store)["counts"]["total"]
+        n_attention = attention_counts(store)["total"]
         ctx = {
             "request": request,
             "app_name": settings.app_name,
@@ -474,6 +507,11 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz():
         return {"ok": True, "app": settings.app_name, "version": settings.version, "execution_mode": settings.execution_mode, "time": utcnow()}
+
+    @app.get("/readyz")
+    def readyz():
+        out = workspace_readiness(store)
+        return JSONResponse(out, status_code=200 if out["ready"] else 503)
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "/"):
@@ -660,8 +698,11 @@ def create_app(store: Store | None = None) -> FastAPI:
             "failed": sum(c.get("status") == "error" for c in connectors),
         }
         audit = store.list_audit(limit=7, skip_records=True)
-        return page(request, "dashboard.html", metrics=metrics, onboarding=onboarding, audit=audit,
-                    counts={"hunts": len(metrics["recent_hunts"]), "providers": len(providers), "connectors": len(connectors), "connectors_untested": sum(c.get("status") == "unverified" for c in connectors), "ti": len(ti_providers), "mcp": len(mcp_servers)})
+        attention = attention_summary(store)
+        return page(request, "dashboard.html", metrics=metrics, onboarding=onboarding, audit=audit, attention=attention,
+                    counts={"hunts": len(metrics["recent_hunts"]), "providers": len(providers), "connectors": len(connectors),
+                            "all_connectors": len(store.list_connectors()), "connectors_untested": sum(c.get("status") == "unverified" for c in connectors),
+                            "ti": len(ti_providers), "mcp": len(mcp_servers)})
 
     @app.get("/methodology", response_class=HTMLResponse)
     def methodology_page(request: Request):
@@ -671,17 +712,17 @@ def create_app(store: Store | None = None) -> FastAPI:
     # Cases - pages
     # =====================================================================================
     @app.get("/hunts", response_class=HTMLResponse)
-    def hunts_page(request: Request, status: str = "", phase: str = "", q: str = "", sort: str = "default",
+    def hunts_page(request: Request, status: str = "", phase: str = "", owner: str = "", q: str = "", sort: str = "default",
                    page_no: int = Query(1, alias="page"), page_size: int = 50):
-        res = list_cases_filtered(store, kind="hunt", status=status, phase=phase, q=q, sort=sort,
+        res = list_cases_filtered(store, kind="hunt", status=status, phase=phase, owner=owner, q=q, sort=sort,
                                   page=page_no, page_size=page_size)
         return page(request, "cases_list.html", kind="hunt", cases=res["cases"], filters=res["filters"],
                     total=res["total"], pages=res["pages"], page=res["page"], page_size=res["page_size"])
 
     @app.get("/incidents", response_class=HTMLResponse)
-    def incidents_page(request: Request, status: str = "", phase: str = "", q: str = "", sort: str = "default",
+    def incidents_page(request: Request, status: str = "", phase: str = "", owner: str = "", q: str = "", sort: str = "default",
                        page_no: int = Query(1, alias="page"), page_size: int = 50):
-        res = list_cases_filtered(store, kind="incident", status=status, phase=phase, q=q, sort=sort,
+        res = list_cases_filtered(store, kind="incident", status=status, phase=phase, owner=owner, q=q, sort=sort,
                                   page=page_no, page_size=page_size)
         return page(request, "cases_list.html", kind="incident", cases=res["cases"], filters=res["filters"],
                     total=res["total"], pages=res["pages"], page=res["page"], page_size=res["page_size"])
@@ -988,11 +1029,11 @@ def create_app(store: Store | None = None) -> FastAPI:
             return _refused(exc)
 
     @app.get("/api/cases")
-    def api_list_cases(kind: str = "", status: str = "", phase: str = "", q: str = "", sort: str = "default",
+    def api_list_cases(kind: str = "", status: str = "", phase: str = "", owner: str = "", q: str = "", sort: str = "default",
                        page_no: int = Query(1, alias="page"), page_size: int = 50):
         if kind and kind not in ("hunt", "incident"):
             return _err("kind must be 'hunt' or 'incident'.")
-        return list_cases_filtered(store, kind=kind or None, status=status, phase=phase, q=q, sort=sort,
+        return list_cases_filtered(store, kind=kind or None, status=status, phase=phase, owner=owner, q=q, sort=sort,
                                    page=page_no, page_size=page_size)
 
     @app.get("/api/cases/{case_id}")
@@ -1265,7 +1306,15 @@ def create_app(store: Store | None = None) -> FastAPI:
         ev = store.get_evidence(evidence_id)
         if not ev:
             return _err("Evidence not found.", 404)
-        return {"evidence": ev, "read_only": True, "integrity_hash": ev.get("result_hash")}
+        return {"evidence": ev, "read_only": True, "integrity_hash": ev.get("result_hash"), "injection_review": store.get_injection_review(evidence_id)}
+
+    @app.post("/api/evidence/{evidence_id}/injection-review")
+    async def api_review_injection_warning(request: Request, evidence_id: str):
+        body = _json_body(await request.body())
+        try:
+            return {"ok": True, **review_injection_warning(store, evidence_id, body, current_actor.get())}
+        except ServiceError as exc:
+            return _refused(exc)
 
     @app.post("/api/cases/{case_id}/findings")
     async def api_record_finding(request: Request, case_id: str):
@@ -2023,6 +2072,48 @@ def create_app(store: Store | None = None) -> FastAPI:
     def api_guard():
         return action_guard.summary(stored_policy(store))
 
+    @app.post("/api/guard/preview")
+    async def api_guard_preview(request: Request):
+        body = _json_body(await request.body())
+        action = str(body.get("action") or "").strip()
+        if not action:
+            return _err("Choose an action to preview.")
+        role = "admin"
+        if accounts_in_use(store):
+            user = get_user(store, current_actor.get())
+            role = (user or {}).get("role") or "analyst"
+        approved_by: list[tuple[str, str]] = []
+        for item in body.get("approved_by") or []:
+            if isinstance(item, dict) and item.get("name") and item.get("role"):
+                approved_by.append((str(item["name"]), str(item["role"])))
+        approval_ids = tuple(str(x) for x in (body.get("approval_ids") or []) if str(x).strip())
+        created_raw = body.get("created_at")
+        created = parse_ts(str(created_raw)) if created_raw not in (None, "") else parse_ts(utcnow())
+        req = ActionRequest(
+            action=action,
+            target_type=str(body.get("target_type") or "").strip(),
+            target_value=str(body.get("target_value") or "").strip()[:500],
+            case_id=str(body.get("case_id") or "").strip()[:100],
+            reason=str(body.get("reason") or "").strip()[:1000],
+            requested_by=current_actor.get(),
+            requested_by_role=role,
+            target_in_evidence=body.get("target_in_evidence") is True,
+            dry_run_completed=body.get("dry_run_completed") is True,
+            rollback_note=str(body.get("rollback_note") or "").strip()[:1000],
+            approval_ids=approval_ids,
+            approved_by=tuple(approved_by),
+            created_at=created,
+        )
+        policy = stored_policy(store)
+        decision = action_guard.evaluate(req, policy=policy)
+        return {
+            "preview": True, "executed": False, "approved": False,
+            "decision": decision,
+            "policy_mode": policy["mode"],
+            "disclaimer": "Non-executing policy preview. Nothing was requested, approved or executed; no approval was saved.",
+            "generated_at": utcnow(),
+        }
+
 
 
     @app.get("/audit", response_class=HTMLResponse)
@@ -2181,8 +2272,8 @@ def create_app(store: Store | None = None) -> FastAPI:
         return {"case_id": case_id, "findings": rows, "count": len(rows)}
 
     @app.get("/api/attention")
-    def api_attention():
-        return attention_summary(store)
+    def api_attention(limit: int = 100, offset: int = 0):
+        return attention_summary(store, limit=limit, offset=offset)
 
     @app.get("/api/cases/{case_id}/graph")
     def api_case_graph(case_id: str):
@@ -2199,15 +2290,12 @@ def create_app(store: Store | None = None) -> FastAPI:
         return {"approvals": rows, "count": len(rows), "generated_at": utcnow()}
 
     @app.get("/api/audit")
-    def api_audit(actor: str = "", action: str = "", case_id: str = "", limit: int = 200):
+    def api_audit(actor: str = "", action: str = "", case_id: str = "", q: str = "", skip_records: bool = False,
+                  limit: int = 200, before_id: int | None = None, after_id: int | None = None):
         limit = max(1, min(limit, 1000))
-        rows = store.list_audit(limit=5000 if (actor or action or case_id) else limit, object_id=case_id or None)
-        if actor:
-            rows = [r for r in rows if actor.lower() in str(r.get("actor") or "").lower()]
-        if action:
-            rows = [r for r in rows if action.lower() in str(r.get("action") or "").lower()]
-        rows = rows[:limit]
-        return {"entries": rows, "count": len(rows), "generated_at": utcnow()}
+        page = store.query_audit(limit=limit, actor=actor, action=action, case_id=case_id, q=q,
+                                 skip_records=skip_records, before_id=before_id, after_id=after_id)
+        return {**page, "generated_at": utcnow()}
 
     @app.get("/api/cases/{case_id}/constraints")
     def api_list_constraints(case_id: str):
@@ -2313,12 +2401,30 @@ def create_app(store: Store | None = None) -> FastAPI:
         return store.verify_audit(head.strip().lower() or None)
 
     @app.get("/api/audit/export")
-    def api_audit_export(limit: int = 1000):
-        limit = max(10, min(limit, 5000))
-        entries = list(reversed(store.list_audit(limit=limit)))
-        body = "\n".join(json.dumps(e, default=str) for e in entries) + ("\n" if entries else "")
-        return Response(body, media_type="application/x-ndjson; charset=utf-8",
-                        headers={"Content-Disposition": 'attachment; filename="volk-audit.jsonl"'})
+    def api_audit_export(actor: str = "", action: str = "", case_id: str = "", q: str = "",
+                         skip_records: bool = False, from_id: int = 0, limit: int | None = None):
+        high_water = store.audit_high_water()
+        cap = None if limit is None else max(1, int(limit))
+        scope = store.audit_export_scope(actor=actor, action=action, case_id=case_id, q=q, skip_records=skip_records,
+                                         from_id=max(0, int(from_id)), limit=cap, high_water=high_water)
+        first, last = scope["first_id"], scope["last_id"]
+
+        def lines():
+            for entry in store.iter_audit(actor=actor, action=action, case_id=case_id, q=q, skip_records=skip_records,
+                                          from_id=max(0, int(from_id)), to_id=high_water, limit=cap):
+                yield json.dumps(entry, default=str) + "\n"
+
+        filename = f"volk-audit-{first}-{last}.jsonl" if first is not None else "volk-audit-empty.jsonl"
+        headers = {
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Volk-Audit-High-Water": str(high_water),
+            "X-Volk-Audit-Scope": "audit-log-id-range",
+            "X-Volk-Audit-First-Id": "" if first is None else str(first),
+            "X-Volk-Audit-Last-Id": "" if last is None else str(last),
+            "X-Volk-Audit-Total": str(scope["total"]),
+            "X-Volk-Audit-Truncated": "true" if scope["truncated"] else "false",
+        }
+        return StreamingResponse(lines(), media_type="application/x-ndjson; charset=utf-8", headers=headers)
 
     # ------------------------------------------------ findings single / recheck
     @app.get("/api/findings/{finding_id}/rechecks")
@@ -2572,8 +2678,11 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     @app.post("/api/notify/channels/{channel_id}/test")
     def api_test_notify_channel(channel_id: int):
-        if not store.get_notify_channel(channel_id):
+        channel = store.get_notify_channel(channel_id)
+        if not channel:
             return _err("Notification channel not found.", 404)
+        if not channel.get("enabled"):
+            return _err(NOTIFY_BLOCK_REASONS["channel_disabled"], 409, "channel_disabled")
         delivery = notify_send_test(store, channel_id)
         store.audit(current_actor.get(), "notify.channel.tested", "notify_channel", str(channel_id), {"status": (delivery or {}).get("status")})
         return {"ok": bool(delivery and delivery.get("status") == "delivered"), "delivery": delivery}
@@ -2581,17 +2690,44 @@ def create_app(store: Store | None = None) -> FastAPI:
     @app.get("/api/notify/deliveries")
     def api_list_notify_deliveries(limit: int = 100, channel_id: int | None = None):
         rows = store.list_notify_deliveries(limit=limit, channel_id=channel_id)
-        return {"deliveries": rows, "count": len(rows), "generated_at": utcnow()}
+        channels = {int(c["id"]): c for c in store.list_notify_channels(include_secret=True)}
+        out = []
+        for row in rows:
+            channel = channels.get(int(row.get("channel_id") or 0))
+            retry_block = notify_retry_block(store, row, channel)
+            resend_block = notify_delivery_block(store, channel, str(row.get("event") or ""))
+            out.append({
+                **row,
+                "retry_allowed": retry_block is None,
+                "retry_code": retry_block or "",
+                "retry_reason": NOTIFY_BLOCK_REASONS.get(retry_block or "", ""),
+                "resend_allowed": resend_block is None,
+                "resend_code": resend_block or "",
+                "resend_reason": NOTIFY_BLOCK_REASONS.get(resend_block or "", ""),
+            })
+        return {"deliveries": out, "count": len(out), "generated_at": utcnow()}
 
     @app.post("/api/notify/deliveries/{delivery_id}/retry")
     def api_retry_notify_delivery(delivery_id: str):
         updated, error = retry_delivery(store, delivery_id)
         if error == "not_found":
             return _err("Delivery not found.", 404)
-        if error == "channel_missing":
-            return _err("Notification channel for this delivery no longer exists.", 400)
+        if error:
+            store.audit(current_actor.get(), "notify.delivery.retry_blocked", "notify_delivery", delivery_id, {"code": error})
+            return JSONResponse({"error": NOTIFY_BLOCK_REASONS.get(error, error), "code": error}, status_code=409)
         store.audit(current_actor.get(), "notify.delivery.retried", "notify_delivery", delivery_id, {"status": (updated or {}).get("status")})
         return {"ok": bool(updated and updated.get("status") == "delivered"), "delivery": updated}
+
+    @app.post("/api/notify/deliveries/{delivery_id}/resend")
+    def api_resend_notify_delivery(delivery_id: str):
+        updated, error = notify_resend_delivery(store, delivery_id)
+        if error == "not_found":
+            return _err("Delivery not found.", 404)
+        if error:
+            return JSONResponse({"error": NOTIFY_BLOCK_REASONS.get(error, error), "code": error}, status_code=409)
+        store.audit(current_actor.get(), "notify.delivery.resent", "notify_delivery", delivery_id,
+                    {"new_delivery_id": (updated or {}).get("id"), "status": (updated or {}).get("status")})
+        return {"ok": bool(updated and updated.get("status") == "delivered"), "delivery": updated, "source_delivery_id": delivery_id}
 
     # =====================================================================================
     # Error handlers
@@ -2606,6 +2742,8 @@ def create_app(store: Store | None = None) -> FastAPI:
             return JSONResponse({"error": "Not found"}, status_code=404)
         return templates.TemplateResponse(request, "not_found.html", base_ctx(request, message="Page not found."), status_code=404)
 
+    if resumable:
+        run_manager.resume_all(resumable)
     return app
 
 

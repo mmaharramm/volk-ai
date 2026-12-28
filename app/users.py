@@ -213,11 +213,11 @@ _EVERYBODY = re.compile("|".join((
     r"POST /api/session", r"POST /api/account/(?:password|sign-out-everywhere)",
     r"POST /api/tell", r"POST /api/tell/threads", rf"(?:PATCH|DELETE) /api/tell/threads/{_ID}", rf"POST /api/tell/threads/{_ID}/(?:messages|send)",
     r"POST /api/cases", rf"PATCH /api/cases/{_ID}", rf"POST /api/cases/{_ID}/(?:run|runs|phase|outcome|escalate|close|reopen|queries|tests|intel|constraints|ask|findings|plan|report)", rf"DELETE /api/cases/{_ID}/constraints/{_ID}", rf"PUT /api/cases/{_ID}/coverage",
-    rf"POST /api/runs/{_ID}/(?:cancel|pause|resume)", rf"POST /api/findings/{_ID}/(?:triage|recheck)", rf"POST /api/detections/{_ID}/status",
+    rf"POST /api/runs/{_ID}/(?:cancel|pause|resume)", rf"POST /api/evidence/{_ID}/injection-review", rf"POST /api/findings/{_ID}/(?:triage|recheck)", rf"POST /api/detections/{_ID}/status",
     # Report check: every account may work on a report; saving a skill to the library is in the skills area.
     r"POST /api/reports", rf"PATCH /api/reports/{_ID}", rf"POST /api/reports/{_ID}/(?:start|recheck)",
     # Read-only use of what an admin has set up and approved.
-    r"POST /api/query", r"POST /api/intel/(?:lookup|search)", rf"POST /api/mcp-servers/{_ID}/call", r"POST /api/policy/check", r"POST /api/voice/transcribe")))
+    r"POST /api/query", r"POST /api/intel/(?:lookup|search)", rf"POST /api/mcp-servers/{_ID}/call", r"POST /api/policy/check", r"POST /api/guard/preview", r"POST /api/voice/transcribe")))
 
 
 # Nobody should have to set up rights before the first hunt, so everybody may work on what a hunt needs. A team can narrow or widen this.
@@ -229,7 +229,7 @@ AREAS: dict[str, tuple[str, re.Pattern[str]]] = {
     "patterns": ("Own words to hide", re.compile(rf"(?:POST|DELETE) /api/secret-patterns(?:/{_ID})?")),
     "sources": ("Data sources and threat intelligence", re.compile(rf"(?:POST|DELETE) /api/(?:connectors|ti-providers)(?:/{_ID}(?:/test)?)?")),
     "models": ("AI models", re.compile(rf"(?:POST|DELETE) /api/providers(?:/{_ID}(?:/test)?)?")),
-    "notifications": ("Notification channels", re.compile(rf"(?:POST|PATCH|DELETE) /api/notify/(?:channels(?:/{_ID}(?:/test)?)?|deliveries/{_ID}/retry)")),
+    "notifications": ("Notification channels", re.compile(rf"(?:POST|PATCH|DELETE) /api/notify/(?:channels(?:/{_ID}(?:/test)?)?|deliveries/{_ID}/(?:retry|resend))")),
 }
 
 

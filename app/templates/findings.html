@@ -37,10 +37,10 @@
   const V = window.Volk, esc = V.esc, D = V.dispositions, $ = (id) => document.getElementById(id);
   const SEV = {{ SEVERITIES|tojson }}, STAT = {{ FINDING_STATUSES|tojson }}, ORDER = ['critical', 'high', 'medium', 'low', 'info'], SIZE = 25;
   const KEYS = ['severity', 'status', 'disposition', 'q', 'technique', 'entity', 'case_id'];
-  const RECHECK = { still_reproducible: 'Still matches', not_observed: 'No matches in this period', inconclusive: 'Inconclusive' };
+  const RECHECK = { still_reproducible: 'Query returned rows', not_observed: 'No rows in this period', inconclusive: 'Inconclusive' };
   const NOT_ASKED = { source_unknown: 'its connection is not recorded', source_missing: 'the original source was removed', source_changed: 'the original source now points to another product, tenant, repository or index', source_identity_missing: 'the original search has no recorded destination identity', source_disabled: 'the original source is switched off', source_not_read_only: 'the original source is not marked read-only', blocked: 'the read-only policy blocked it', failed: 'the search failed' };
   // One line per search, always with its source: another source would prove nothing.
-  const asked = (list) => '<ul class="asked">' + list.map(q => '<li><strong>' + esc(q.source || 'Unknown source') + '</strong>: ' + (NOT_ASKED[q.code] ? 'not searched, ' + NOT_ASKED[q.code] : esc(q.row_count) + (q.row_count === 1 ? ' row' : ' rows') + (q.complete === false ? ', incomplete' : '')) + '<small>' + esc(q.title) + (q.error && q.code !== 'source_missing' && q.code !== 'source_disabled' ? '. ' + esc(q.error) : '') + '</small></li>').join('') + '</ul>';
+  const asked = (list) => '<ul class="asked">' + list.map(q => '<li><strong>' + esc(q.source || 'Unknown source') + '</strong> <em>' + (q.control ? 'control query' : 'supporting query') + '</em>: ' + (NOT_ASKED[q.code] ? 'not searched, ' + NOT_ASKED[q.code] : esc(q.row_count) + (q.row_count === 1 ? ' row' : ' rows') + (q.complete === false ? ', incomplete' : '')) + '<small>' + esc(q.title) + (q.error && q.code !== 'source_missing' && q.code !== 'source_disabled' ? '. ' + esc(q.error) : '') + '</small></li>').join('') + '</ul>';
   const url = new URLSearchParams(location.search), f = {}, narrow = window.matchMedia('(max-width: 980px)');
   KEYS.forEach(k => { f[k] = url.get(k) || ''; });
   // The page starts with the work that is waiting. Links that name a filter or a finding get what they ask for.
@@ -86,7 +86,14 @@
     let r; try { r = await V.api('/api/findings/' + encodeURIComponent(id) + '/rechecks'); } catch (e) { return; }
     document.querySelectorAll('[data-rechecks]').forEach(el => {
       if (el.dataset.rechecks !== id) return;
-      el.innerHTML = r.rechecks.slice(0, 5).map(c => '<div class="rule-row"><div><strong>' + esc(RECHECK[c.verdict] || c.verdict) + '</strong><small>' + esc(V.utc(c.ts).slice(0, 16)) + ' UTC, ' + esc(c.actor) + ', period ' + esc(c.time_range) + '. ' + esc(named(c) ? c.note.split(' Not searched: ')[0] : c.note) + '</small>' + (named(c) ? asked(c.results) : '') + ((c.evidence_ids || []).length ? refs(c.evidence_ids) : '') + '</div></div>').join('');
+      el.innerHTML = r.rechecks.slice(0, 5).map(c => {
+        const rec = c.recurrence || {};
+        const badge = rec.label ? ' <span class="badge' + (rec.level === 'strong' ? ' badge-danger' : '') + '">' + esc(rec.label) + '</span>' : '';
+        const why = rec.reasons && rec.reasons.length ? ' ' + esc(rec.reasons.join(' ')) : '';
+        const M = { matched: 'match', not_matched: 'no match', no_rows: 'no rows', not_applicable: 'n/a', different: 'different', not_compared: 'not compared' };
+        const detail = rec.label ? ' Host: ' + (M[rec.host_match] || '—') + '; user: ' + (M[rec.user_match] || '—') + '; behaviour: ' + (M[rec.behavior_match] || '—') + '. Rechecked ' + esc(rec.recheck_period || c.time_range) + (rec.original_case_period ? ' (case period ' + esc(rec.original_case_period) + ')' : '') + '.' : '';
+        return '<div class="rule-row"><div><strong>' + esc(RECHECK[c.verdict] || c.verdict) + '</strong>' + badge + '<small>' + esc(V.utc(c.ts).slice(0, 16)) + ' UTC, ' + esc(c.actor) + ', period ' + esc(c.time_range) + '. ' + esc(named(c) ? c.note.split(' Not searched: ')[0] : c.note) + detail + why + '</small>' + (named(c) ? asked(c.results) : '') + ((c.evidence_ids || []).length ? refs(c.evidence_ids) : '') + '</div></div>';
+      }).join('');
     });
   }
   function show(x, moved) {

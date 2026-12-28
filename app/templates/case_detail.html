@@ -30,7 +30,7 @@
       <a href="{{ '/hunts' if is_hunt else '/incidents' }}">{{ 'Hunt' if is_hunt else 'Incident' }}</a>
       <span class="mono">{{ case.id }}</span>
       <span>{{ 'Closed' if case.status == 'closed' else 'Open' }}</span>
-      {% if is_hunt %}<span title="{{ case.band.label if case.band else '' }}">Priority {{ case.priority_score }}/12</span><span>{{ case.hunt_type_label }}</span>
+      {% if is_hunt %}<span title="{{ case.band.label if case.band else '' }}">Priority {% if case.priority_score is none %}Unscored{% else %}{{ case.priority_score }}/12{% endif %}</span><span>{{ case.hunt_type_label }}</span>
       {% else %}<span class="sev sev-{{ case.severity or 'medium' }}">{{ case.severity_label }}</span>{% endif %}
       <span>{{ case.owner or 'Unassigned' }}</span>
       <span>Last {{ data.time_range or '7d' }}</span>
@@ -506,6 +506,10 @@
       <div class="card">
         <div class="card-head"><div><h2>Evidence records</h2></div>{% if evidence %}<button class="btn btn-sm" id="verifyBtn" type="button">Check integrity</button>{% endif %}</div>
         <div id="verifyResult" role="status"></div>
+        <details class="more small" id="integrityCoverage"><summary>What the integrity check covers</summary>
+          <p><strong>Protected:</strong> evidence records (rows, query/parameters, result hash); the case document, status, outcome, findings and triage; late results; and the hash-chained audit log.</p>
+          <p><strong>Not fully protected:</strong> finding rechecks, detections, AI runs and run events, approvals, AI usage, model recordings, tell threads and the derived entity index. The export bundle lists the same families.</p>
+        </details>
         {% if evidence %}
         <div class="table-wrap">
           <table class="data-table compact">

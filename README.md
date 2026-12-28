@@ -14,36 +14,25 @@ Excel launched encoded PowerShell on a finance workstation. An IT workstation ra
 
 ![A synthetic hunt connects Office and HTTPS evidence to a high-severity finding and rules out an approved IT patch job.](docs/demo/walkthroughs/hunt.gif)
 
-*Simplified view of a synthetic investigation.* [Static diagram](docs/demo/hunt-summary.png) · [Full platform screenshot](docs/demo/screenshots/04-trace.png)
+*Illustrated walkthroughs using synthetic data.* [Static diagram](docs/demo/hunt-summary.png) · [Report intake screenshot](docs/demo/screenshots/02-report.png) · [Hunt screenshot](docs/demo/screenshots/03-hunt.png) · [Agents screenshot](docs/demo/screenshots/05-agents.png)
 
-<details>
-<summary>From report to hunt</summary>
+### From report to hunt
 
-An employee notices a PowerShell window after opening an invoice. Inspect the intake conversation and the case awaiting review.
+A user notices a PowerShell window after opening an invoice. See how the report becomes a hunt for an analyst to review.
 
-![From report to hunt](docs/demo/walkthroughs/intake.gif)
+![Intake collects the host and time, then opens a hunt with two checks outstanding.](docs/demo/walkthroughs/intake.gif)
 
-</details>
+### Trace a finding
 
-<details>
-<summary>Trace a finding</summary>
+Follow the selected path from a search result to a finding and a draft detection. The rule stays in draft for human review.
 
-Follow the highlighted path from a search result to a suspected threat and a draft detection.
+![A simplified exploration graph links a process search to evidence, a finding and a draft rule.](docs/demo/walkthroughs/graph.gif)
 
-![Trace a finding](docs/demo/walkthroughs/graph.gif)
+### Meet the five agents
 
-</details>
+See how the planner, analyst, challenger, report writer and case question roles contribute to an investigation.
 
-<details>
-<summary>Meet the five agents</summary>
-
-See the platform’s own character animations explain the planner, analyst, challenger, report writer and case question roles.
-
-![Meet the five agents](docs/demo/walkthroughs/agents.gif)
-
-</details>
-
-The intake and graph walkthroughs use annotated screenshots from separate test sessions. The agent animation illustrates how the roles contribute to an investigation.
+![VOLK’s five animated agents explain their roles in a synthetic hunt.](docs/demo/walkthroughs/agents.gif)
 
 ## Deploy Volk
 
@@ -202,8 +191,8 @@ Before any live run, know what leaves the local server:
 - **Model quality and cost depend on your provider.** No live model evaluation is bundled; validate outputs, latency and spending limits with the provider and model you configure. `AUTOMATIC_CLEAR` is off by default.
 - **Coverage checks depend on connector capabilities, query shape and evidence.** They are information for the analyst, not proof that a question was answered.
 - **Browser coverage:** the interface is checked with automated Chromium checks and server-rendered tests; Firefox/WebKit visual and assistive-technology verification is still outstanding.
-- **Deployment:** use one application process per workspace. The active-run registry and startup recovery are process-local; health checks do not prove workspace readiness. Container, reverse-proxy and backup/restore guidance is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
-- **Reliability and SOC operations:** background investigations run in worker threads and do not resume after a server restart; interrupted runs are marked and must be re-run. Automated alert ingestion, correlation, scheduling, persistent investigation memory, playbooks and SSO/MFA are not implemented yet; every account can view every case in a workspace.
+- **Deployment:** use one application process per workspace. The active-run registry and startup recovery are process-local; `/healthz` only shows that the process answers, while `/readyz` checks workspace database readiness. Container, reverse-proxy and backup/restore guidance is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **Reliability and SOC operations:** background investigations run in worker threads and save durable checkpoints. On startup, runs with a saved checkpoint resume automatically; runs without one are marked interrupted and must be re-run. Automated alert ingestion, correlation, scheduling, persistent investigation memory, playbooks and SSO/MFA are not implemented yet; every account can view every case in a workspace.
 
 ## CLI
 

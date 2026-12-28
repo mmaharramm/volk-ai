@@ -116,6 +116,37 @@ def _message(event: str, case: dict[str, Any] | None, extra: dict[str, Any]) -> 
     return f"Volk notification: {event}"
 
 
+def _destination_hash(channel: dict[str, Any]) -> str:
+    """Stable fingerprint of the recipient address, without storing the URL in the delivery log."""
+    return hashlib.sha256(str(channel.get("url") or "").encode("utf-8")).hexdigest()
+
+
+def delivery_block_reason(store: Any, channel: dict[str, Any] | None, event: str) -> str | None:
+    """Why automatic delivery or a manual retry is not allowed now. One rule for both paths."""
+    if not channel:
+        return "channel_missing"
+    if not channel.get("enabled"):
+        return "channel_disabled"
+    if event == "test":
+        return None
+    if not store.get_setting("notify_enabled", False):
+        return "notifications_disabled"
+    events = channel.get("events") or []
+    if events and ALL_EVENTS not in events and event not in events:
+        return "event_not_subscribed"
+    return None
+
+
+BLOCK_REASONS = {
+    "channel_missing": "This notification channel no longer exists.",
+    "channel_disabled": "This notification channel is switched off.",
+    "notifications_disabled": "All notifications are switched off.",
+    "event_not_subscribed": "This channel no longer subscribes to that event.",
+    "destination_changed": "The channel address changed after this message failed. Send it explicitly to the current address if you still want to.",
+    "destination_unknown": "This delivery predates destination tracking and cannot be retried safely.",
+}
+
+
 def _deliver(store: Any, channel: dict[str, Any], event: str, payload: dict[str, Any], *,
              delivery_id: str | None = None, attempt: int = 1) -> dict[str, Any]:
     body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
@@ -153,7 +184,7 @@ def _deliver(store: Any, channel: dict[str, Any], event: str, payload: dict[str,
     return store.add_notify_delivery({
         "channel_id": channel.get("id"), "channel_name": channel.get("name") or "",
         "event": event, "case_id": payload.get("case_id") or None,
-        "payload": payload, **patch,
+        "destination_hash": _destination_hash(channel), "payload": payload, **patch,
     })
 
 
@@ -165,10 +196,7 @@ def dispatch_event(store: Any, event: str, *, case: dict[str, Any] | None = None
     payload = build_event_payload(store, event, case, extra)
     deliveries: list[dict[str, Any]] = []
     for channel in store.list_notify_channels(include_secret=True):
-        if not channel.get("enabled"):
-            continue
-        events = channel.get("events") or []
-        if events and ALL_EVENTS not in events and event not in events:
+        if delivery_block_reason(store, channel, event):
             continue
         try:
             deliveries.append(_deliver(store, channel, event, payload))
@@ -179,7 +207,7 @@ def dispatch_event(store: Any, event: str, *, case: dict[str, Any] | None = None
 
 def send_test(store: Any, channel_id: int) -> dict[str, Any] | None:
     channel = store.get_notify_channel(channel_id, include_secret=True)
-    if not channel:
+    if not channel or delivery_block_reason(store, channel, "test"):
         return None
     payload = {
         "event": "test", "at": utcnow(), "case_id": "", "case_title": "", "kind": "", "severity": "",
@@ -189,15 +217,42 @@ def send_test(store: Any, channel_id: int) -> dict[str, Any] | None:
     return _deliver(store, channel, "test", payload)
 
 
+def retry_block_reason(store: Any, delivery: dict[str, Any], channel: dict[str, Any] | None) -> str | None:
+    event = str(delivery.get("event") or "")
+    block = delivery_block_reason(store, channel, event)
+    if block:
+        return block
+    expected = str(delivery.get("destination_hash") or "")
+    if not expected:
+        return "destination_unknown"
+    if _destination_hash(channel or {}) != expected:
+        return "destination_changed"
+    return None
+
+
 def retry_delivery(store: Any, delivery_id: str) -> tuple[dict[str, Any] | None, str | None]:
     delivery = store.get_notify_delivery(delivery_id)
     if not delivery:
         return None, "not_found"
     channel = store.get_notify_channel(int(delivery.get("channel_id") or 0), include_secret=True)
-    if not channel:
-        return None, "channel_missing"
+    block = retry_block_reason(store, delivery, channel)
+    if block:
+        return None, block
     updated = _deliver(
         store, channel, str(delivery.get("event") or "retry"), delivery.get("payload") or {},
         delivery_id=delivery_id, attempt=int(delivery.get("attempts") or 1) + 1,
     )
     return updated, None
+
+
+def resend_delivery(store: Any, delivery_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Explicitly send an old payload to the channel's current address as a new audited delivery."""
+    delivery = store.get_notify_delivery(delivery_id)
+    if not delivery:
+        return None, "not_found"
+    channel = store.get_notify_channel(int(delivery.get("channel_id") or 0), include_secret=True)
+    block = delivery_block_reason(store, channel, str(delivery.get("event") or ""))
+    if block:
+        return None, block
+    delivered = _deliver(store, channel, str(delivery.get("event") or "resend"), delivery.get("payload") or {}, attempt=1)
+    return delivered, None

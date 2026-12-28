@@ -26,6 +26,9 @@ ALLOWED_DOCS = {
     "ROADMAP.md", "SECURITY.md", "default-skills-sources.md",
     "brand/volk-watch.png", "brand/visibility.png",
     "brand/banner.png", "brand/volk-logo.png", "brand/volk-logo.svg",
+    "demo/explore.html", "demo/hunt-summary.png",
+    "demo/screenshots/02-report.png", "demo/screenshots/03-hunt.png", "demo/screenshots/05-agents.png",
+    "demo/walkthroughs/agents.gif", "demo/walkthroughs/graph.gif", "demo/walkthroughs/hunt.gif", "demo/walkthroughs/intake.gif",
 }
 RUNTIME_FILENAMES = {"secret.key", "volk.db", ".env"}
 RUNTIME_PARTS = (".git/", "__pycache__", ".pytest_cache")
@@ -47,6 +50,15 @@ REQUIRED_WHEEL = (
 REQUIRED_SDIST = (
     "docs/brand/volk-watch.png",
     "docs/brand/visibility.png",
+    "docs/demo/explore.html",
+    "docs/demo/hunt-summary.png",
+    "docs/demo/screenshots/02-report.png",
+    "docs/demo/screenshots/03-hunt.png",
+    "docs/demo/screenshots/05-agents.png",
+    "docs/demo/walkthroughs/agents.gif",
+    "docs/demo/walkthroughs/graph.gif",
+    "docs/demo/walkthroughs/hunt.gif",
+    "docs/demo/walkthroughs/intake.gif",
     "pyproject.toml",
     "README.md",
     "LICENSE",
@@ -88,6 +100,28 @@ def _forbidden(name: str, kind: str = "wheel") -> str | None:
     return None
 
 
+README_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+
+
+def _scan_readme_links(name: str, data: bytes, names: set[str]) -> list[str]:
+    """Every local image/file reference in README must be present in the archive."""
+    if Path(name).name != "README.md":
+        return []
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    problems: list[str] = []
+    for match in README_LINK.finditer(text):
+        target = match.group(1).strip()
+        if target.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        rel = target.split("#", 1)[0].lstrip("./")
+        if rel and rel not in names:
+            problems.append(f"README local reference missing from archive: {rel}")
+    return problems
+
+
 def _scan_text(name: str, data: bytes) -> str | None:
     if Path(name).suffix.lower() not in TEXT_SUFFIXES and not name.endswith(".env.example"):
         return None
@@ -121,7 +155,8 @@ def check_artifact(path: Path) -> dict:
         kind = "wheel"
     elif path.name.endswith((".tar.gz", ".tgz", ".tar")):
         with tarfile.open(path, "r:*") as archive:
-            for member in archive.getmembers():
+            members = archive.getmembers()
+            for member in members:
                 if not member.isfile():
                     continue
                 # Strip the single root directory that hatchling puts in sdists.
@@ -134,6 +169,11 @@ def check_artifact(path: Path) -> dict:
                 extracted = archive.extractfile(member)
                 if extracted is not None and (hint := _scan_text(name, extracted.read())):
                     problems.append(hint)
+            if "README.md" in names:
+                readme = next(m for m in members if m.isfile() and m.name.split("/", 1)[-1] == "README.md")
+                extracted = archive.extractfile(readme)
+                if extracted is not None:
+                    problems.extend(_scan_readme_links("README.md", extracted.read(), set(names)))
         required = REQUIRED_SDIST
         kind = "sdist"
     else:

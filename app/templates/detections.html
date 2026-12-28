@@ -12,7 +12,7 @@
 <div class="list-bar">
   <form class="filters list-tools" id="tools">
     <label class="field-inline search-field">{{ icon("search") }}<span class="sr-only">Search detections</span><input type="search" name="q" placeholder="Search title, summary or case"></label>
-    <label class="field-inline"><span>Status</span><select name="status"><option value="">Any</option>{% for k, v in DETECTION_STATUSES.items() %}<option value="{{ k }}">{{ v.split(' — ')[0] }}</option>{% endfor %}</select></label>
+    <label class="field-inline"><span>Status</span><select name="status"><option value="">Any</option><option value="awaiting_review">Draft or in review</option>{% for k, v in DETECTION_STATUSES.items() %}<option value="{{ k }}">{{ v.split(' — ')[0] }}</option>{% endfor %}</select></label>
     <label class="field-inline"><span>Type</span><select name="type"><option value="">Any</option>{% for k, v in DETECTION_OUTPUT_TYPES.items() %}<option value="{{ k }}">{{ v.label }}</option>{% endfor %}</select></label>
     <span class="small" id="caseNote" hidden></span>
     <button class="btn btn-xs" type="button" id="clearBtn" hidden>Clear filters</button>

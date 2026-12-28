@@ -27,7 +27,7 @@
     <span class="case-kind" title="{{ 'Hunt' if c.kind == 'hunt' else 'Incident' }}">{{ icon('hunt' if c.kind == 'hunt' else 'incident') }}<span class="sr-only">{{ 'Hunt' if c.kind == 'hunt' else 'Incident' }}</span></span>
     <span class="case-name"><a class="case-title" href="{{ href }}">{{ c.title }}</a>{% if c.data.source_hunt_id and not c.title.startswith('[Escalated from') %}<small>From <a href="/hunts/{{ c.data.source_hunt_id }}">{{ c.data.source_hunt_id }}</a></small>{% endif %}</span>
     <span class="case-state">{{ case_state(c, waiting) }}</span>
-    <span class="case-prio">{% if c.kind == 'hunt' %}<span class="sr-only">Priority </span>{{ c.priority_score }}/12{% else %}<span class="sr-only">Severity </span><span class="sev sev-{{ c.severity or 'medium' }}">{{ c.severity_label }}</span>{% endif %}</span>
+    <span class="case-prio">{% if c.kind == 'hunt' %}<span class="sr-only">Priority </span>{% if c.priority_score is none %}Unscored{% else %}{{ c.priority_score }}/12{% endif %}{% else %}<span class="sr-only">Severity </span><span class="sev sev-{{ c.severity or 'medium' }}">{{ c.severity_label }}</span>{% endif %}</span>
     <span class="case-when"><span class="sr-only">Updated </span>{{ c.updated_at[:16].replace('T', ' ') }}<span class="sr-only"> UTC</span></span>
   </div>
   <div class="case-more" id="{{ where }}-{{ c.id }}" hidden>

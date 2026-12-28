@@ -53,12 +53,15 @@
   let channels = [], events = [], on = false;
   function card(c, sent) {
     const last = sent.find(d => d.channel_id === c.id), all = !c.events.length || c.events.includes('*'), bad = last && last.status === 'failed';
+    const again = !last || !bad || !MAY ? '' : last.retry_allowed
+      ? '<button class="btn btn-sm" type="button" data-retry="' + esc(last.id) + '">Send again</button>'
+      : '<button class="btn btn-sm" type="button" disabled title="' + esc(last.retry_reason || 'Sending again is not available.') + '">Send again</button><small>' + esc(last.retry_reason || 'Sending again is not available.') + '</small>' + (last.resend_allowed ? '<button class="btn btn-sm" type="button" data-resend="' + esc(last.id) + '">Send to current address</button>' : '');
     return '<article class="card" aria-labelledby="ch' + c.id + '"><div class="card-head"><div><h2 id="ch' + c.id + '">' + esc(c.name) + '</h2></div><div class="badges"><span class="status-pill ' + (last ? (bad ? 'error' : 'connected') : 'unverified') + '">' + (last ? (bad ? 'Last message failed' : 'Last message delivered') : 'Nothing sent yet') + '</span>' +
       (MAY ? '<label class="switch-line"><input type="checkbox" role="switch" class="switch" data-toggle="' + c.id + '"' + (c.enabled ? ' checked' : '') + '><span>' + (c.enabled ? 'On' : 'Off') + '<span class="sr-only">, ' + esc(c.name) + '</span></span></label>' : '<span class="badge">' + (c.enabled ? 'On' : 'Off') + '</span>') + '</div></div>' +
       '<p class="card-state">' + (!c.enabled ? '<strong>Switched off, so it gets no messages.</strong> ' : !on ? '<strong>Gets only test messages while all notifications are off.</strong> ' : '') + (last ? at(last.created_at) + ' UTC.' : '') + '</p>' +
-      (bad ? '<div class="fix"><p>' + esc(last.error || 'The other system did not accept the message.') + '</p>' + (MAY ? '<button class="btn btn-sm" type="button" data-retry="' + esc(last.id) + '">Send again</button><button class="btn btn-sm" type="button" data-edit="' + c.id + '">Check settings</button>' : '') + '</div>' : '') +
+      (bad ? '<div class="fix"><p>' + esc(last.error || 'The other system did not accept the message.') + '</p>' + (MAY ? again + '<button class="btn btn-sm" type="button" data-edit="' + c.id + '">Check settings</button>' : '') + '</div>' : '') +
       '<div class="kv-list"><div><span>Address</span><code>' + esc(c.url) + '</code></div><div><span>Sent when</span><span>' + (all ? 'Any of these events happens: ' + events.map(e => esc(word(e))).join(', ') : c.events.map(e => esc(word(e))).join(', ')) + '</span></div><div><span>Signed</span><span>' + (c.has_secret ? 'Yes' : 'No') + '</span></div></div>' +
-      (MAY ? '<div class="card-actions"><button class="btn btn-sm' + (last && !bad ? '' : ' btn-primary') + '" type="button" data-test="' + c.id + '">Send test message</button><button class="btn btn-sm" type="button" data-edit="' + c.id + '">Edit</button><button class="btn btn-sm btn-ghost-danger" type="button" data-delete="' + c.id + '">Delete</button></div>' : '') + '</article>';
+      (MAY ? '<div class="card-actions"><button class="btn btn-sm' + (last && !bad ? '' : ' btn-primary') + '" type="button" data-test="' + c.id + '"' + (c.enabled ? '' : ' disabled title="Channel is switched off."') + '>Send test message</button><button class="btn btn-sm" type="button" data-edit="' + c.id + '">Edit</button><button class="btn btn-sm btn-ghost-danger" type="button" data-delete="' + c.id + '">Delete</button></div>' : '') + '</article>';
   }
   async function load() {
     let r, d, ev, st;
@@ -72,7 +75,7 @@
     $('channels').innerHTML = channels.map(c => card(c, d.deliveries)).join(''); $('nothing').hidden = !!channels.length; if ($('headAdd')) $('headAdd').hidden = !channels.length;
     const known = new Set(channels.map(c => c.id));
     $('sentCard').hidden = !d.deliveries.length;
-    $('sent').innerHTML = d.deliveries.map(x => '<tr><td class="nowrap">' + at(x.created_at) + '</td><td data-l="Event">' + esc(word(x.event)) + '</td><td data-l="Case">' + (x.case_id ? '<a href="' + (x.case_id.startsWith('INC') ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id) + '">' + esc(x.case_id) + '</a>' : '<span class="muted">None</span>') + '</td><td data-l="Channel">' + esc(x.channel_name) + '</td><td data-l="Result">' + (x.status === 'delivered' ? 'Delivered' : '<strong class="text-danger">Failed</strong> ' + esc(x.error)) + (x.attempts > 1 ? ', ' + x.attempts + ' attempts' : '') + '</td><td>' + (MAY && x.status !== 'delivered' && known.has(x.channel_id) ? '<button class="btn btn-xs" type="button" data-retry="' + esc(x.id) + '">Send again</button>' : '') + '</td></tr>').join('');
+    $('sent').innerHTML = d.deliveries.map(x => '<tr><td class="nowrap">' + at(x.created_at) + '</td><td data-l="Event">' + esc(word(x.event)) + '</td><td data-l="Case">' + (x.case_id ? '<a href="' + (x.case_id.startsWith('INC') ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id) + '">' + esc(x.case_id) + '</a>' : '<span class="muted">None</span>') + '</td><td data-l="Channel">' + esc(x.channel_name) + '</td><td data-l="Result">' + (x.status === 'delivered' ? 'Delivered' : '<strong class="text-danger">Failed</strong> ' + esc(x.error)) + (x.attempts > 1 ? ', ' + x.attempts + ' attempts' : '') + '</td><td>' + (MAY && x.status !== 'delivered' && known.has(x.channel_id) ? (x.retry_allowed ? '<button class="btn btn-xs" type="button" data-retry="' + esc(x.id) + '">Send again</button>' : '<button class="btn btn-xs" type="button" disabled title="' + esc(x.retry_reason || 'Sending again is not available.') + '">Send again</button><small>' + esc(x.retry_reason || 'Sending again is not available.') + '</small>' + (x.resend_allowed ? ' <button class="btn btn-xs" type="button" data-resend="' + esc(x.id) + '">Send to current address</button>' : '')) : '') + '</td></tr>').join('');
   }
   async function act(b, path, method, body, done) {
     if (b) b.disabled = true;
@@ -96,10 +99,11 @@
     };
     document.querySelectorAll('.add-channel').forEach(b => b.addEventListener('click', () => open(null)));
     document.addEventListener('click', async (e) => {
-      const b = e.target.closest('[data-test], [data-edit], [data-delete], [data-retry]'); if (!b) return;
+      const b = e.target.closest('[data-test], [data-edit], [data-delete], [data-retry], [data-resend]'); if (!b) return;
       const d = b.dataset, c = channels.find(x => String(x.id) === (d.edit || d.delete));
       if (d.test) act(b, '/api/notify/channels/' + d.test + '/test', 'POST', {}, 'Test message delivered.');
       else if (d.retry) act(b, '/api/notify/deliveries/' + encodeURIComponent(d.retry) + '/retry', 'POST', {}, 'Message delivered.');
+      else if (d.resend) { if (await V.confirm('Send to the current address?', 'The address changed after this message failed. This sends the old message to the current address as a new delivery.', 'Send', true)) act(b, '/api/notify/deliveries/' + encodeURIComponent(d.resend) + '/resend', 'POST', {}, 'Message delivered.'); }
       else if (d.edit) open(c);
       else if (await V.confirm('Delete channel?', '"' + c.name + '" gets no more messages, and its address and secret are removed.', 'Delete', true)) act(null, '/api/notify/channels/' + c.id, 'DELETE', undefined, 'Channel deleted.');
     });

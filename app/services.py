@@ -16,7 +16,7 @@ from .escalation import renumber
 from .assurance import QUESTION_FIELDS, alarms, known_bad, not_accepted, unexplained, short_answer, enforce_on_answer, benign_doubts, finding_key, question_of, statement, has_data, unaccepted_doubts, result_metadata, result_note, open_findings
 from .connectors import ConnectorError, build_connector, parse_time_range, source_identity
 from .coverage import COVERAGE_STATUSES, coverage_counts, derive_coverage_rows, recheck, scope_snapshot
-from .db import MAX_NAMES, NOT_HANDED_OVER, Store, evidence_hash, merge_data, scan_evidence
+from .db import MAX_NAMES, NOT_HANDED_OVER, Store, evidence_hash, finding_hosts, merge_data, scan_evidence
 from .hiding import Hidden, cut, hide
 from .methodology import (
     INCIDENT_DISPOSITIONS,
@@ -827,6 +827,34 @@ def delete_constraint(store: Store, case_id: str, constraint_id: str, actor: str
 
 
 # ---------------------------------------------------- evidence integrity/export
+INTEGRITY_COVERAGE: dict[str, list[dict[str, str]]] = {
+    "protected": [
+        {"family": "evidence records",
+         "detail": "Rows, query/parameters and result hash are covered by each evidence record hash and the evidence.recorded entry in the hash-chained audit log."},
+        {"family": "case document, status, outcome, findings and triage",
+         "detail": "Covered by the case seal (case.sealed) recorded in the hash-chained audit log."},
+        {"family": "late results",
+         "detail": "Covered by the result.late hash recorded in the hash-chained audit log."},
+        {"family": "audit log",
+         "detail": "Entries are chained with prev_hash and entry_hash and verified by the audit chain check."},
+    ],
+    "not_fully_protected": [
+        {"family": "finding rechecks",
+         "detail": "Each stored recheck result is linked to evidence that is protected, but the recheck record, verdict and note are not sealed."},
+        {"family": "detections",
+         "detail": "Rule text, validation fields and review status are stored, but not covered by the case seal or a separate chain."},
+        {"family": "AI runs and run events",
+         "detail": "Run state, outcomes, warnings and event logs are not sealed; the evidence and case records they point to are."},
+        {"family": "approvals, AI usage, model recordings, tell threads and the entity index",
+         "detail": "Workspace records stored without tamper-evident hashes; treat them as operational records rather than sealed evidence."},
+    ],
+}
+
+
+def integrity_coverage() -> dict[str, Any]:
+    return copy.deepcopy(INTEGRITY_COVERAGE)
+
+
 def evidence_manifest(store: Store, case_id: str) -> dict[str, Any]:
     evs = store.list_evidence(case_id, include_rows=False)
     manifest = [
@@ -877,6 +905,7 @@ def _verify_case(store: Store, case_id: str) -> dict[str, Any]:
         # Their hash covers rows, query and parameters, but not source, time, summary or row count.
         "older_format": [e["id"] for e in evs if e.get("hash_version") != 2],
         "manifest_sha256": evidence_manifest(store, case_id)["manifest_sha256"],
+        "coverage": integrity_coverage(),
         "verified_at": utcnow(),
     }
 
@@ -897,7 +926,7 @@ def case_export_bundle(store: Store, case_id: str) -> dict[str, Any]:
         *([f"{len(late)} result(s) that arrived after the case was closed and are not part of it."] if (late := bundle["case"]["data"].get("late_results")) else []),
         *(["Values that Volk hides, such as passwords and keys."] if seen.values else []),
     ]
-    return {**out, "hash_note": "result_hash belongs to the record stored in Volk, exported_hash to the record in this file. They differ if a value was hidden.", "integrity": integrity, "hidden_values": seen.values}
+    return {**out, "hash_note": "result_hash belongs to the record stored in Volk, exported_hash to the record in this file. They differ if a value was hidden.", "integrity": integrity, "integrity_coverage": integrity_coverage(), "hidden_values": seen.values}
 
 
 def _export_parts(store: Store, case_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -931,15 +960,16 @@ def mark_running(store: Store, cases: list[dict[str, Any]]) -> list[dict[str, An
     return [{**c, "running": c["id"] in active} for c in cases]
 
 
-def list_cases_filtered(store: Store, *, kind: str | None = None, status: str = "", phase: str = "",
+def list_cases_filtered(store: Store, *, kind: str | None = None, status: str = "", phase: str = "", owner: str = "",
                         q: str = "", sort: str = "default", page: int = 1, page_size: int = 50) -> dict[str, Any]:
     """Search/sort/page cases for the list pages and GET /api/cases."""
     page = max(1, int(page or 1))
     page_size = max(1, min(int(page_size or 50), 200))
     needle = (q or "").strip().lower()
+    owner = (owner or "").strip()[:80]
     today = current(needle).lower()  # cases hold the present number of a technique, people search for the old one
     # Every case is looked at, but only the ones on this page are read completely.
-    cases = store.case_index(kind=kind, status=status, phase=phase, texts=bool(needle))
+    cases = store.case_index(kind=kind, status=status, phase=phase, owner=owner, texts=bool(needle))
     if needle:
         cases = [c for c in cases if any(needle in h or today in h for h in (str(t or "").lower() for t in c["texts"]))]
     sort = sort if sort in CASE_LIST_SORTS else "default"
@@ -969,7 +999,7 @@ def list_cases_filtered(store: Store, *, kind: str | None = None, status: str = 
     return {
         "cases": mark_running(store, [enrich_case(c) for x in cases[start:start + page_size] if (c := store.get_case(x["id"]))]), "total": total, "page": page,
         "page_size": page_size, "pages": pages,
-        "filters": {"status": status, "phase": phase, "q": q, "sort": sort, "page": page, "page_size": page_size},
+        "filters": {"status": status, "phase": phase, "owner": owner, "q": q, "sort": sort, "page": page, "page_size": page_size},
         "generated_at": utcnow(),
     }
 
@@ -1531,6 +1561,61 @@ def set_detection_status(store: Store, detection_id: str, body: dict[str, Any], 
     return updated
 
 
+def review_injection_warning(store: Store, evidence_id: str, body: dict[str, Any], actor: str) -> dict[str, Any]:
+    ev = store.get_evidence(evidence_id)
+    if not ev:
+        raise ServiceError("Evidence not found.", 404)
+    if not (ev.get("metadata") or {}).get("injection_warnings"):
+        raise ServiceError("This evidence has no prompt-injection warning to review.")
+    existing = store.get_injection_review(evidence_id)
+    if existing:
+        return {"evidence_id": evidence_id, "review": existing, "already_reviewed": True}
+    note = cut(str(body.get("note") or "").strip(), 500)
+    review = store.review_injection_warning(evidence_id, actor, note)
+    store.audit(actor, "evidence.injection_reviewed", "evidence", evidence_id, {"case_id": ev["case_id"], "note": note})
+    return {"evidence_id": evidence_id, "review": review, "already_reviewed": False}
+
+
+def attention_counts(store: Store) -> dict[str, int]:
+    """Count-only attention summary for navigation and page chrome: no case documents or rows loaded."""
+    failed_status = ("failed", "cancelled", "interrupted")
+    bad_outcomes = ("partial", "no_data", "invalid_model_output", "budget_reached", "cancelled", "interrupted", "error")
+    marks = ",".join("?" * len(failed_status))
+    out_marks = ",".join("?" * len(bad_outcomes))
+    with store.connect() as conn:
+        late = int(conn.execute(
+            """SELECT COALESCE(SUM(CASE WHEN json_valid(data_json) AND json_type(data_json, '$.late_results') = 'array'
+                       THEN json_array_length(data_json, '$.late_results') ELSE 0 END), 0) AS n FROM cases"""
+        ).fetchone()["n"] or 0)
+        failed = int(conn.execute(
+            f"""SELECT COUNT(*) AS n FROM (
+                    SELECT r.status, COALESCE(NULLIF(CASE WHEN json_valid(r.data_json) THEN json_extract(r.data_json, '$.run_outcome') END, ''),
+                        CASE WHEN r.status = 'completed' THEN 'complete' ELSE COALESCE(NULLIF(r.status, ''), 'unknown') END) AS outcome,
+                        ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.started_at DESC, r.rowid DESC) AS rn
+                    FROM runs r JOIN cases c ON c.id = r.case_id AND c.status = 'open')
+                WHERE rn = 1 AND (status IN ({marks}) OR outcome IN ({out_marks}))""",
+            (*failed_status, *bad_outcomes),
+        ).fetchone()["n"] or 0)
+        undecided = int(conn.execute(
+            f"""SELECT COUNT(*) AS n FROM findings f JOIN cases c ON c.id = f.case_id AND c.status = 'open'
+                WHERE {NOT_HANDED_OVER} AND f.severity IN ('critical', 'high') AND f.ai_status != 'ruled_out' AND COALESCE(f.human_disposition, '') = ''"""
+        ).fetchone()["n"] or 0)
+        ready = int(conn.execute("SELECT COUNT(*) AS n FROM cases WHERE status = 'open' AND phase = 'report'").fetchone()["n"] or 0)
+        detections = int(conn.execute("SELECT COUNT(*) AS n FROM detections WHERE status IN ('draft', 'in_review')").fetchone()["n"] or 0)
+        unhealthy = int(conn.execute("SELECT COUNT(*) AS n FROM connectors WHERE enabled = 1 AND status = 'error'").fetchone()["n"] or 0)
+        injections = int(conn.execute(
+            """SELECT COUNT(*) AS n FROM evidence e WHERE e.has_injection_warnings = 1
+               AND NOT EXISTS (SELECT 1 FROM injection_reviews r WHERE r.evidence_id = e.id)"""
+        ).fetchone()["n"] or 0)
+    counts = {
+        "late_results": late, "undecided_findings": undecided, "failed_runs": failed,
+        "cases_ready_to_close": ready, "detections_awaiting_review": detections,
+        "unhealthy_connectors": unhealthy, "injection_warnings": injections,
+    }
+    counts["total"] = sum(counts.values())
+    return counts
+
+
 # ------------------------------------------------------------------- attention
 def _urgency(kind: str, item: dict[str, Any]) -> int:
     """1 is looked at first."""
@@ -1543,53 +1628,74 @@ def _urgency(kind: str, item: dict[str, Any]) -> int:
     return {"injection_warnings": 2, "unhealthy_connectors": 2, "cases_ready_to_close": 3}.get(kind, 4)
 
 
-def attention_summary(store: Store) -> dict[str, Any]:
-    """Aggregate items that need a human look: undecided findings, bad runs, cases to close, unhealthy connectors, injection warnings."""
-    # No limits here: the case that nobody has touched for months is the one this list exists for.
+def attention_summary(store: Store, *, limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """Items that need a human look, ordered by urgency and served in pages.
+
+    Exact counts come from count-only SQL. Rows are limited to what the page needs (the
+    oldest unresolved item stays reachable by paging), and only the columns the queue shows
+    are read. Group arrays on the response describe the returned page; ``counts`` is exact.
+    """
+    limit = max(1, min(int(limit or 100), 500))
+    offset = max(0, int(offset or 0))
+    fetch_n = limit + offset
+    counts = attention_counts(store)
     with store.connect() as conn:
-        cases = [dict(r) for r in conn.execute(
-            "SELECT id, title, kind, phase, status FROM cases ORDER BY updated_at DESC")]
         # Only the newest run of an open case counts. A good run after a failed one settles it.
-        last_runs = [dict(r) for r in conn.execute(
-            """SELECT r.id, r.case_id, r.status, r.error, r.started_at, json_extract(r.data_json, '$.run_outcome') AS run_outcome
-               FROM runs r JOIN cases c ON c.id = r.case_id AND c.status = 'open'
-               WHERE NOT EXISTS (SELECT 1 FROM runs n WHERE n.case_id = r.case_id AND (n.started_at > r.started_at OR (n.started_at = r.started_at AND n.rowid > r.rowid)))
-               ORDER BY r.started_at DESC""")]
-    case_titles = {c["id"]: c["title"] for c in cases}
-    runs_in = ("failed", "cancelled", "interrupted")
-    outcomes_in = ("partial", "no_data", "invalid_model_output", "budget_reached", "cancelled", "interrupted", "error")
-    failed_runs: list[dict[str, Any]] = []
-    for r in last_runs:
-        outcome = r["run_outcome"] or ("complete" if r["status"] == "completed" else r["status"] or "unknown")
-        if r["status"] in runs_in or outcome in outcomes_in:
-            failed_runs.append({
-                "run_id": r["id"], "case_id": r["case_id"], "case_title": case_titles.get(r["case_id"], ""),
-                "status": r["status"], "run_outcome": outcome, "error": r["error"] or "",
-                "started_at": r["started_at"],
-            })
-
-    to_close = [{"case_id": c["id"], "title": c["title"], "kind": c["kind"], "phase": c["phase"]} for c in cases if c["status"] == "open" and c["phase"] == "report"]
-
-    detections_awaiting = [
-        {"id": d["id"], "title": d["title"], "status": d["status"], "case_id": d.get("case_id") or "",
-         "case_title": case_titles.get(d.get("case_id") or "", "")}
-        for d in store.list_detections() if d.get("status") in ("draft", "in_review")
-    ]
-
-    enabled = [c for c in store.list_connectors() if c.get("enabled")]
-    unhealthy_connectors = [
-        {"id": c["id"], "name": c["name"], "kind": c["kind"], "status": c["status"], "last_error": c.get("last_error") or ""}
-        for c in enabled if c.get("status") == "error"
-    ]
-
-    injection_warnings: list[dict[str, Any]] = []
-    with store.connect() as conn:
-        rows = conn.execute(
+        failed_rows = [dict(r) for r in conn.execute(
+            """SELECT id, case_id, status, error, started_at, outcome AS run_outcome, case_title FROM (
+                   SELECT r.id, r.case_id, r.status, r.error, r.started_at, c.title AS case_title,
+                          COALESCE(NULLIF(CASE WHEN json_valid(r.data_json) THEN json_extract(r.data_json, '$.run_outcome') END, ''),
+                              CASE WHEN r.status = 'completed' THEN 'complete' ELSE COALESCE(NULLIF(r.status, ''), 'unknown') END) AS outcome,
+                          ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.started_at DESC, r.rowid DESC) AS rn
+                   FROM runs r JOIN cases c ON c.id = r.case_id AND c.status = 'open')
+               WHERE rn = 1 AND (status IN ('failed', 'cancelled', 'interrupted')
+                   OR outcome IN ('partial', 'no_data', 'invalid_model_output', 'budget_reached', 'cancelled', 'interrupted', 'error'))
+               ORDER BY started_at DESC LIMIT ?""", (fetch_n,)).fetchall()]
+        to_close = [{"case_id": r["id"], "title": r["title"], "kind": r["kind"], "phase": r["phase"]}
+                    for r in conn.execute(
+                        "SELECT id, title, kind, phase FROM cases WHERE status = 'open' AND phase = 'report' "
+                        "ORDER BY updated_at DESC LIMIT ?", (fetch_n,)).fetchall()]
+        detections_awaiting = [{"id": r["id"], "title": r["title"], "status": r["status"], "case_id": r["case_id"] or "",
+                                "case_title": r["case_title"] or ""} for r in conn.execute(
+            """SELECT d.id, d.title, d.status, d.case_id, c.title AS case_title
+               FROM detections d LEFT JOIN cases c ON c.id = d.case_id
+               WHERE d.status IN ('draft', 'in_review') ORDER BY d.updated_at DESC LIMIT ?""", (fetch_n,)).fetchall()]
+        unhealthy_connectors = [{"id": r["id"], "name": r["name"], "kind": r["kind"], "status": r["status"],
+                                  "last_error": r["last_error"] or ""} for r in conn.execute(
+            "SELECT id, name, kind, status, last_error FROM connectors WHERE enabled = 1 AND status = 'error' "
+            "ORDER BY name LIMIT ?", (fetch_n,)).fetchall()]
+        src = conn.execute(
+            """SELECT COALESCE(SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END), 0) AS enabled,
+                      COALESCE(SUM(CASE WHEN enabled = 1 AND status = 'error' THEN 1 ELSE 0 END), 0) AS failed,
+                      COALESCE(SUM(CASE WHEN enabled = 1 AND status = 'connected' THEN 1 ELSE 0 END), 0) AS passed,
+                      COALESCE(SUM(CASE WHEN enabled = 1 AND status = 'unverified' THEN 1 ELSE 0 END), 0) AS untested
+               FROM connectors""").fetchone()
+        warning_rows = conn.execute(
             """SELECT e.id AS evidence_id, e.case_id, e.title, e.metadata_json, c.title AS case_title
                FROM evidence e JOIN cases c ON c.id = e.case_id
-               WHERE e.metadata_json LIKE '%injection_warnings%' ORDER BY e.executed_at DESC"""
-        ).fetchall()
-    for r in rows:
+               LEFT JOIN injection_reviews r ON r.evidence_id = e.id
+               WHERE e.has_injection_warnings = 1 AND r.evidence_id IS NULL
+               ORDER BY e.executed_at DESC LIMIT ?""", (fetch_n,)).fetchall()
+        undecided = [dict(r) for r in conn.execute(
+            f"""SELECT f.id, f.case_id, f.title, f.severity, f.ai_status, f.created_at, c.title AS case_title
+                FROM findings f JOIN cases c ON c.id = f.case_id AND c.status = 'open'
+                WHERE {NOT_HANDED_OVER} AND f.severity IN ('critical', 'high') AND f.ai_status != 'ruled_out'
+                  AND COALESCE(f.human_disposition, '') = ''
+                ORDER BY f.severity = 'critical' DESC, f.created_at LIMIT ?""", (fetch_n,)).fetchall()]
+        late_rows = conn.execute(
+            """SELECT id, title, json_extract(data_json, '$.late_results') AS late FROM cases
+               WHERE json_valid(data_json) AND json_type(data_json, '$.late_results') = 'array'
+                 AND json_array_length(data_json, '$.late_results') > 0
+               ORDER BY updated_at DESC LIMIT ?""", (fetch_n,)).fetchall()
+    failed_runs: list[dict[str, Any]] = []
+    for r in failed_rows:
+        outcome = r["run_outcome"] or ("complete" if r["status"] == "completed" else r["status"] or "unknown")
+        failed_runs.append({
+            "run_id": r["id"], "case_id": r["case_id"], "case_title": r["case_title"] or "",
+            "status": r["status"], "run_outcome": outcome, "error": r["error"] or "", "started_at": r["started_at"],
+        })
+    injection_warnings: list[dict[str, Any]] = []
+    for r in warning_rows:
         try:
             meta = json.loads(r["metadata_json"] or "{}")
         except json.JSONDecodeError:
@@ -1600,51 +1706,40 @@ def attention_summary(store: Store) -> dict[str, Any]:
                 "evidence_id": r["evidence_id"], "case_id": r["case_id"], "case_title": r["case_title"],
                 "title": r["title"], "warnings": warnings,
             })
-
-    open_cases = {c["id"] for c in cases if c.get("status") == "open"}
-    with store.connect() as conn:
-        rows = conn.execute(
-            f"""SELECT id, case_id, title, severity, ai_status, created_at FROM findings f
-               WHERE {NOT_HANDED_OVER} AND severity IN ('critical', 'high') AND ai_status != 'ruled_out' AND COALESCE(human_disposition, '') = ''
-               ORDER BY severity = 'critical' DESC, created_at"""
-        ).fetchall()
-    undecided = [{**dict(r), "case_title": case_titles.get(r["case_id"], "")} for r in rows if r["case_id"] in open_cases]
-
-    with store.connect() as conn:
-        rows = conn.execute("""SELECT id, title, json_extract(data_json, '$.late_results') AS late FROM cases WHERE json_array_length(data_json, '$.late_results') > 0""").fetchall()
-    late = [{"case_id": r["id"], "case_title": r["title"], "title": x.get("title") or "", "source": x.get("source") or "", "created_at": x.get("at") or "", "by": x.get("by") or "", "lost": bool(x.get("lost")), "warnings": x.get("warnings") or []}
-            for r in rows for x in json.loads(r["late"])]
-
-    groups = {"late_results": late, "undecided_findings": undecided, "injection_warnings": injection_warnings, "unhealthy_connectors": unhealthy_connectors,
-              "failed_runs": failed_runs, "cases_ready_to_close": to_close, "detections_awaiting_review": detections_awaiting}
+    late: list[dict[str, Any]] = []
+    for r in late_rows:
+        try:
+            entries = json.loads(r["late"] or "[]")
+        except (TypeError, ValueError):
+            entries = []
+        for x in entries if isinstance(entries, list) else []:
+            if not isinstance(x, dict):
+                continue
+            late.append({"case_id": r["id"], "case_title": r["title"], "title": x.get("title") or "",
+                         "source": x.get("source") or "", "created_at": x.get("at") or "",
+                         "by": x.get("by") or "", "lost": bool(x.get("lost")), "warnings": x.get("warnings") or []})
+            if len(late) >= fetch_n:
+                break
+        if len(late) >= fetch_n:
+            break
+    groups = {"late_results": late, "undecided_findings": undecided, "injection_warnings": injection_warnings,
+              "unhealthy_connectors": unhealthy_connectors, "failed_runs": failed_runs,
+              "cases_ready_to_close": to_close, "detections_awaiting_review": detections_awaiting}
     # By urgency, not by type. Python keeps the order above for equal levels.
-    items = sorted(({**x, "kind": kind, "title": x.get("title") or x.get("case_title") or x.get("name") or "", "level": _urgency(kind, x)} for kind, found in groups.items() for x in found), key=lambda x: x["level"])
-    counts = {
-        "late_results": len(late),
-        "undecided_findings": len(undecided),
-        "failed_runs": len(failed_runs),
-        "cases_ready_to_close": len(to_close),
-        "detections_awaiting_review": len(detections_awaiting),
-        "unhealthy_connectors": len(unhealthy_connectors),
-        "injection_warnings": len(injection_warnings),
-    }
-    counts["total"] = sum(counts.values())
+    combined = sorted(({**x, "kind": kind, "title": x.get("title") or x.get("case_title") or x.get("name") or "", "level": _urgency(kind, x)}
+                       for kind, found in groups.items() for x in found), key=lambda x: x["level"])
+    page_items = combined[offset:offset + limit]
+    page_groups = {kind: [item for item in page_items if item["kind"] == kind] for kind in groups}
+    has_more = offset + len(page_items) < counts["total"]
     return {
         "generated_at": utcnow(),
         "counts": counts,
-        "source_counts": {
-            "enabled": len(enabled), "failed": len(unhealthy_connectors),
-            "passed": sum(c.get("status") == "connected" for c in enabled),
-            "untested": sum(c.get("status") == "unverified" for c in enabled),
-        },
-        "items": items,
-        "late_results": late,
-        "undecided_findings": undecided,
-        "failed_runs": failed_runs,
-        "cases_ready_to_close": to_close,
-        "detections_awaiting_review": detections_awaiting,
-        "unhealthy_connectors": unhealthy_connectors,
-        "injection_warnings": injection_warnings,
+        "limit": limit, "offset": offset, "has_more": has_more,
+        "next_offset": offset + len(page_items) if has_more else None,
+        "source_counts": {"enabled": int(src["enabled"] or 0), "failed": int(src["failed"] or 0),
+                          "passed": int(src["passed"] or 0), "untested": int(src["untested"] or 0)},
+        "items": page_items,
+        **page_groups,
     }
 
 
@@ -1654,72 +1749,235 @@ def _avg(values: list[float]) -> float | None:
 
 
 def dashboard_metrics(store: Store) -> dict[str, Any]:
-    cases = [enrich_case(c) for c in store.list_cases(limit=-1)]
-    hunts = [c for c in cases if c["kind"] == "hunt"]
-    incidents = [c for c in cases if c["kind"] == "incident"]
-    detections = store.list_detections()
+    now = utcnow()
+    with store.connect() as conn:
+        case_counts = {(r["kind"], r["status"]): int(r["n"]) for r in conn.execute(
+            "SELECT kind, status, COUNT(*) AS n FROM cases GROUP BY kind, status").fetchall()}
+        hunt_rows = [dict(r) for r in conn.execute(
+            "SELECT status, outcome, priority_score, updated_at, CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.outcome_override') END AS override FROM cases WHERE kind = 'hunt'").fetchall()]
+        incident_total = int(conn.execute("SELECT COUNT(*) AS n FROM cases WHERE kind = 'incident'").fetchone()["n"] or 0)
+        gaps_row = conn.execute(
+            """SELECT COALESCE(SUM(CASE WHEN json_valid(data_json) AND json_type(data_json, '$.coverage_gaps') = 'array' THEN json_array_length(data_json, '$.coverage_gaps') ELSE 0 END), 0) AS gaps,
+                      COALESCE(SUM(CASE WHEN json_valid(data_json) AND json_type(data_json, '$.new_hypotheses') = 'array' THEN json_array_length(data_json, '$.new_hypotheses') ELSE 0 END), 0) AS hyps
+               FROM cases""").fetchone()
+        ev_total = int(conn.execute("SELECT COUNT(*) AS n FROM evidence").fetchone()["n"] or 0)
+        ev_by_kind = {r["kind"]: int(r["n"]) for r in conn.execute("SELECT kind, COUNT(*) AS n FROM evidence GROUP BY kind").fetchall()}
+        runs_total = int(conn.execute("SELECT COUNT(*) AS n FROM runs").fetchone()["n"] or 0)
+        det_rows = conn.execute("SELECT status, COUNT(*) AS n FROM detections GROUP BY status").fetchall()
+        det_by_status = {r["status"]: int(r["n"]) for r in det_rows}
+        techniques: dict[str, int] = {}
+        for row in conn.execute("SELECT technique_ids_json FROM findings WHERE ai_status IN ('confirmed', 'suspected')").fetchall():
+            try:
+                ids = json.loads(row["technique_ids_json"] or "[]")
+            except ValueError:
+                continue
+            for technique in ids:
+                techniques[technique] = techniques.get(technique, 0) + 1
+        ready = [{"case_id": r["id"], "title": r["title"], "kind": r["kind"], "phase": r["phase"]} for r in conn.execute(
+            "SELECT id, title, kind, phase FROM cases WHERE status = 'open' AND phase = 'report' ORDER BY updated_at DESC").fetchall()]
+        recent_detections = [store._detection_row(r) for r in conn.execute(
+            "SELECT * FROM detections ORDER BY updated_at DESC LIMIT 5").fetchall()]
     outcomes: dict[str, int] = {}
-    for h in hunts:
+    benign_by_person = 0
+    for h in hunt_rows:
         if h.get("outcome"):
             outcomes[h["outcome"]] = outcomes.get(h["outcome"], 0) + 1
-    benign_by_person = sum(1 for h in hunts if by_person(h))
-    gaps = sum(len((c.get("data") or {}).get("coverage_gaps") or []) for c in cases)
-    new_hypotheses = sum(len((c.get("data") or {}).get("new_hypotheses") or []) for c in cases)
-    backlog = [h for h in hunts if h["status"] == "open"]
+        if by_person({"outcome": h.get("outcome"), "data": {"outcome_override": h.get("override")}}):
+            benign_by_person += 1
+    backlog = [h for h in hunt_rows if h["status"] == "open"]
     high_priority_backlog = [h for h in backlog if (h.get("priority_score") or 0) >= 10]
-    now = utcnow()
     stale_high = []
     for h in high_priority_backlog:
         ts = parse_ts(h.get("updated_at"))
         if ts and (parse_ts(now) - ts).days > 30:  # type: ignore[operator]
             stale_high.append(h)
-    with store.connect() as conn:
-        ev_total = conn.execute("SELECT COUNT(*) AS n FROM evidence").fetchone()["n"]
-        ev_by_kind = {r["kind"]: r["n"] for r in conn.execute("SELECT kind, COUNT(*) AS n FROM evidence GROUP BY kind").fetchall()}
-        runs_total = conn.execute("SELECT COUNT(*) AS n FROM runs").fetchone()["n"]
-    techniques: dict[str, int] = {}
-    for c in cases:
-        for f in (c.get("data") or {}).get("findings") or []:
-            if f.get("status") in ("confirmed", "suspected"):
-                for t in f.get("technique_ids") or []:
-                    techniques[t] = techniques.get(t, 0) + 1
-    det_by_status: dict[str, int] = {}
-    for d in detections:
-        det_by_status[d["status"]] = det_by_status.get(d["status"], 0) + 1
-    finalized = [h for h in hunts if h.get("outcome")]
+    recent_cases = mark_running(store, [enrich_case(c) for c in store.list_cases(limit=6)])
+    recent_hunts = [enrich_case(c) for c in store.list_cases(kind="hunt", limit=4)]
+    recent_incidents = [enrich_case(c) for c in store.list_cases(kind="incident", limit=4)]
+    hunts_total = sum(1 for _ in hunt_rows)
+    finalized_hunts = sum(1 for h in hunt_rows if h.get("outcome"))
+    detections_total = sum(det_by_status.values())
     return {
-        "open_hunts": sum(1 for h in hunts if h["status"] == "open"),
-        "open_incidents": sum(1 for i in incidents if i["status"] == "open"),
-        "closed_hunts": sum(1 for h in hunts if h["status"] == "closed"),
-        "closed_incidents": sum(1 for i in incidents if i["status"] == "closed"),
-        "hunts_completed": sum(1 for h in hunts if h["status"] == "closed"),
-        "finalized_hunts": len(finalized),
-        "incidents_open": sum(1 for i in incidents if i["status"] == "open"),
-        "incidents_total": len(incidents),
+        "open_hunts": case_counts.get(("hunt", "open"), 0),
+        "open_incidents": case_counts.get(("incident", "open"), 0),
+        "closed_hunts": case_counts.get(("hunt", "closed"), 0),
+        "closed_incidents": case_counts.get(("incident", "closed"), 0),
+        "hunts_completed": case_counts.get(("hunt", "closed"), 0),
+        "finalized_hunts": finalized_hunts,
+        "incidents_open": case_counts.get(("incident", "open"), 0),
+        "incidents_total": incident_total,
         "evidence_total": ev_total,
         "evidence_by_kind": ev_by_kind,
         "runs_total": runs_total,
-        "detections_total": len(detections),
+        "detections_total": detections_total,
         "detections_by_status": det_by_status,
-        "detection_content_created": sum(1 for d in detections if d["status"] != "rejected"),
-        "pending_detection_reviews": sum(1 for d in detections if d["status"] in ("draft", "in_review")),
-        "visibility_gaps": gaps,
-        "new_hypotheses": new_hypotheses,
+        "detection_content_created": sum(n for st, n in det_by_status.items() if st != "rejected"),
+        "pending_detection_reviews": sum(n for st, n in det_by_status.items() if st in ("draft", "in_review")),
+        "visibility_gaps": int(gaps_row["gaps"] or 0),
+        "new_hypotheses": int(gaps_row["hyps"] or 0),
         "backlog_total": len(backlog),
         "backlog_high_priority": len(high_priority_backlog),
         "backlog_stale_high": len(stale_high),
         "outcomes": outcomes,
         "benign_by_person": benign_by_person,
         "techniques": dict(sorted(techniques.items(), key=lambda kv: (-kv[1], kv[0]))[:12]),
-        "ready_to_close": [c for c in cases if c["status"] == "open" and c["phase"] == "report"],
-        "recent_cases": mark_running(store, cases[:6]),
-        "recent_hunts": sorted(hunts, key=lambda c: c["updated_at"], reverse=True)[:4],
-        "recent_incidents": sorted(incidents, key=lambda c: c["updated_at"], reverse=True)[:4],
-        "recent_detections": detections[:5],
+        "ready_to_close": ready,
+        "recent_cases": recent_cases,
+        "recent_hunts": recent_hunts,
+        "recent_incidents": recent_incidents,
+        "recent_detections": recent_detections,
     }
 
 
 # --------------------------------------------------------- finding re-check
+_USER_ENTITY_TYPES = {"user", "username", "account", "identity", "email", "upn", "userprincipalname", "accountname", "samaccountname"}
+_BEHAVIOR_KEY = re.compile(r"command|process|image|parent|script|file|path|url|domain|hash|indicator|query|technique|title|rule|useragent|args|arguments|payload|signature|subject", re.I)
+_SKIP_KEY = re.compile(r"^(?:timestamp|time|executed_at|created_at|updated_at|id|eventid|deviceid|hostname|devicename|computer|computer_name|user|username|account|accountname|upn|userprincipalname|email)$", re.I)
+_CONTROL_TITLE = re.compile(r"\b(?:benign\s+)?control\b|\bbaseline\b", re.I)
+
+
+def _flatten_strings(value: Any, out: list[str] | None = None) -> list[str]:
+    out = [] if out is None else out
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _flatten_strings(item, out)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _flatten_strings(item, out)
+    elif value is not None:
+        out.append(str(value))
+    return out
+
+
+def _finding_identity(finding: dict[str, Any]) -> tuple[set[str], set[str]]:
+    hosts = finding_hosts(finding)
+    users: set[str] = set()
+    for entity in finding.get("entities") or []:
+        if not isinstance(entity, dict) or not entity.get("value") or str(entity.get("type") or "").lower() not in _USER_ENTITY_TYPES:
+            continue
+        raw = str(entity["value"]).strip().casefold()
+        if not raw:
+            continue
+        users.add(raw)
+        if "@" in raw:
+            users.add(raw.split("@", 1)[0])
+        if "\\" in raw:
+            users.add(raw.rsplit("\\", 1)[-1])
+    return hosts, users
+
+
+def _mentions(text: str, value: str) -> bool:
+    candidates = {value.casefold().strip()}
+    if "." in value:
+        candidates.add(value.split(".", 1)[0].casefold())
+    if "@" in value:
+        candidates.add(value.split("@", 1)[0].casefold())
+    if "\\" in value:
+        candidates.add(value.rsplit("\\", 1)[-1].casefold())
+    return any(len(c) >= 2 and re.search(r"(?<![a-z0-9-])" + re.escape(c) + r"(?![a-z0-9-])", text) for c in candidates)
+
+
+def _identity_matches(rows: list[Any], hosts: set[str], users: set[str]) -> tuple[list[str], list[str]]:
+    text = "\n".join(_flatten_strings(rows)).casefold()
+    return sorted(h for h in hosts if _mentions(text, h)), sorted(u for u in users if _mentions(text, u))
+
+
+def _behavior_tokens(rows: list[Any]) -> set[str]:
+    tokens: set[str] = set()
+
+    def collect(value: Any) -> None:
+        for text in _flatten_strings(value):
+            norm = " ".join(text.split()).strip().casefold()
+            if len(norm) >= 4:
+                tokens.add(norm)
+
+    def walk(value: Any, depth: int = 0) -> None:
+        if depth > 4:
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if _SKIP_KEY.match(str(key)):
+                    continue
+                if _BEHAVIOR_KEY.search(str(key)):
+                    collect(item)
+                walk(item, depth + 1)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                walk(item, depth + 1)
+
+    for row in rows or []:
+        walk(row)
+    return tokens
+
+
+def _behavior_matches(rows: list[Any], original_tokens: set[str]) -> str:
+    if not original_tokens:
+        return "not_compared"
+    text = "\n".join(_flatten_strings(rows)).casefold()
+    return "matched" if any(token in text for token in original_tokens) else "different"
+
+
+def _recurrence_summary(*, verdict: str, results: list[dict[str, Any]], hosts: set[str], users: set[str],
+                        recheck_time_range: str = "", original_case_period: str = "") -> dict[str, Any]:
+    base = {
+        "level": "unknown", "label": "Inconclusive", "reasons": [],
+        "hosts_expected": sorted(hosts), "users_expected": sorted(users),
+        "matched_hosts": [], "matched_users": [],
+        "host_match": "not_applicable", "user_match": "not_applicable", "behavior_match": "not_compared",
+        "recheck_period": recheck_time_range, "original_case_period": original_case_period,
+        "supporting_queries": 0, "control_queries": 0,
+        "unavailable": [], "incomplete": [],
+    }
+    ran = [r for r in results if r.get("status") == "ran"]
+    supporting = [r for r in ran if not r.get("control")]
+    controls = [r for r in ran if r.get("control")]
+    positive = [r for r in supporting if r.get("has_data")]
+    control_positive = [r for r in controls if r.get("has_data")]
+    base["supporting_queries"] = len(supporting)
+    base["control_queries"] = len(controls)
+    base["matched_hosts"] = sorted({h for r in positive for h in r.get("matched_hosts") or []})
+    base["matched_users"] = sorted({u for r in positive for u in r.get("matched_users") or []})
+    base["unavailable"] = [r.get("title") or r.get("source") or "Unnamed query" for r in results if r.get("status") != "ran"]
+    base["incomplete"] = [r.get("title") or r.get("source") or "Unnamed query" for r in ran if not r.get("complete")]
+    entity_matched = [r for r in positive if r.get("entity_match") == "matched"]
+    base["host_match"] = ("not_applicable" if not hosts else "matched" if base["matched_hosts"]
+                          else "no_rows" if not positive else "not_matched")
+    base["user_match"] = ("not_applicable" if not users else "matched" if base["matched_users"]
+                          else "no_rows" if not positive else "not_matched")
+    base["behavior_match"] = ("matched" if any(r.get("behavior_match") == "matched" for r in entity_matched)
+                              else "different" if any(r.get("behavior_match") == "different" for r in entity_matched)
+                              else "not_compared")
+    if verdict == "not_observed":
+        return {**base, "level": "none", "label": "No rows in this period (does not prove the behaviour stopped)"}
+    if verdict == "inconclusive":
+        return {**base, "level": "unknown", "label": "Inconclusive — the cited queries did not complete"}
+    reasons: list[str] = []
+    if not positive and control_positive:
+        return {**base, "level": "weak", "label": "Only a benign control query returned rows",
+                "reasons": ["A control returning rows does not reproduce the finding."]}
+    if not positive:
+        return {**base, "level": "weak", "label": "Query returned rows, but not from a supporting search",
+                "reasons": ["Only supporting queries can reproduce a finding."]}
+    if not hosts and not users:
+        reasons.append("The finding has no original host or user entities to compare.")
+    elif hosts and not any(r.get("entity_match") in ("matched", "unrelated_user") and r.get("matched_hosts") for r in positive):
+        reasons.append("No returned rows matched the original host entity.")
+    if users and not any(r.get("matched_users") for r in positive):
+        reasons.append("No returned rows matched the original user entity.")
+    if entity_matched and not any(r.get("behavior_match") == "matched" for r in entity_matched):
+        if any(r.get("behavior_match") == "different" for r in entity_matched):
+            reasons.append("Rows matched the original entity but not the original behaviour fields.")
+        else:
+            reasons.append("No original behaviour fields were available to compare.")
+    if base["unavailable"] or base["incomplete"]:
+        reasons.append("Another cited source was unavailable or incomplete, so coverage is partial.")
+    if not reasons:
+        return {**base, "level": "strong", "label": "Matches the original host/user and behaviour in a complete recheck"}
+    return {**base, "level": "weak", "label": "Query returned rows; " + " ".join(reasons), "reasons": reasons}
+
+
 def _original_source(store: Store, q: dict[str, Any]) -> tuple[dict[str, Any] | None, str, str]:
     """The connector that ran the first search. Another one knows other computers, so its silence would prove nothing."""
     name = f"'{q['source']}'" if q["source"] else "the original source"
@@ -1765,11 +2023,13 @@ def recheck_finding(store: Store, finding_id: str, body: dict[str, Any], actor: 
             meta = ev.get("metadata") or {}
             queries.setdefault((text, meta.get("connector_id"), meta.get("source_identity")), {"title": str(titles.get(eid) or ev.get("title") or "Cited query"), "query": text, "source_evidence_id": eid, "source": ev.get("source") or "",
                                                                                         "connector_id": meta.get("connector_id"), "kind": meta.get("connector_kind"), "source_identity": meta.get("source_identity")})
+    hosts, users = _finding_identity(finding)
     results: list[dict[str, Any]] = []
     found: list[dict[str, Any]] = []
     limit = max(1, min(int(settings.max_query_rows), 500))
     for q in queries.values():
-        out = {"title": q["title"], "query": q["query"], "source_evidence_id": q["source_evidence_id"], "source": q["source"], "connector_id": q["connector_id"], "row_count": 0, "rows_shown": 0, "evidence_id": None, "code": ""}
+        out = {"title": q["title"], "query": q["query"], "source_evidence_id": q["source_evidence_id"], "source": q["source"], "connector_id": q["connector_id"], "row_count": 0, "rows_shown": 0, "evidence_id": None, "code": "",
+               "control": bool(_CONTROL_TITLE.search(q["title"])), "matched_hosts": [], "matched_users": [], "entity_match": "no_rows", "behavior_match": "not_compared"}
         results.append(out)
         connector, code, problem = _original_source(store, q)
         if not connector:
@@ -1796,6 +2056,16 @@ def recheck_finding(store: Store, finding_id: str, body: dict[str, Any], actor: 
             out.update(status="failed", code="failed", error=str(exc)[:500])
             continue
         rows = (res.rows or [])[:limit]
+        original_rows = (store.get_evidence(q["source_evidence_id"]) or {}).get("rows") or []
+        matched_hosts, matched_users = _identity_matches(rows, hosts, users)
+        if not rows:
+            entity_match = "no_rows"
+        elif not hosts and not users:
+            entity_match = "unknown"
+        elif (hosts and not matched_hosts) or (users and not matched_users):
+            entity_match = "unrelated"
+        else:
+            entity_match = "matched"
         evidence = dict(
             executed_at=utcnow(), kind="query", title=f"Recheck · {q['title']}", source=out["source"], query_text=q["query"], query_language=conn.query_language,
             params={"time_range": time_range, "limit": limit, "recheck": True, "finding_id": finding_id, "recheck_of": q["source_evidence_id"]},
@@ -1803,7 +2073,13 @@ def recheck_finding(store: Store, finding_id: str, body: dict[str, Any], actor: 
             metadata={**result_metadata(res), "recheck": True, "finding_id": finding_id, "recheck_of": q["source_evidence_id"], "connector_id": connector.get("id"), "connector_kind": connector.get("kind"), "source_identity": source_identity(connector), "truncated": res.truncated},
         )
         found.append({"evidence": evidence})
-        out.update(status="ran", row_count=int(res.row_count), rows_shown=len(rows), error=None if res.complete else "Incomplete: " + " ".join(res.limitations), complete=res.complete, has_data=has_data({**evidence, "id": ""}))
+        out.update({
+            "status": "ran", "row_count": int(res.row_count), "rows_shown": len(rows),
+            "error": None if res.complete else "Incomplete: " + " ".join(res.limitations), "complete": res.complete,
+            "has_data": has_data({**evidence, "id": ""}),
+            "matched_hosts": matched_hosts, "matched_users": matched_users, "entity_match": entity_match,
+            "behavior_match": _behavior_matches(rows, _behavior_tokens(original_rows)),
+        })
 
     ran = [r for r in results if r["status"] == "ran"]
     total_rows = sum(int(r["row_count"]) for r in ran)
@@ -1819,6 +2095,11 @@ def recheck_finding(store: Store, finding_id: str, body: dict[str, Any], actor: 
     else:
         verdict = "not_observed"
         note = f"Re-ran {len(ran)} cited {'query' if len(ran) == 1 else 'queries'} over {time_range}; no rows matched. The behaviour was not observed in the queried data and range. This does not prove that it is fixed: check that the data source is still reporting."
+    recurrence = _recurrence_summary(verdict=verdict, results=results, hosts=hosts, users=users,
+                                     recheck_time_range=time_range,
+                                     original_case_period=str((case.get("data") or {}).get("time_range") or ""))
+    if verdict == "still_reproducible":
+        note += f" {recurrence['label']}."
     if gone := [r for r in results if r["status"] == "unavailable"]:
         note += " Not searched: " + " ".join(dict.fromkeys(r["error"] for r in gone))
     record: dict[str, Any] = {}
@@ -1829,19 +2110,22 @@ def recheck_finding(store: Store, finding_id: str, body: dict[str, Any], actor: 
         for r, e in zip(ran, stored):
             r["evidence_id"] = e["id"]
         record.update(store.add_finding_recheck(
-            finding_id, finding["case_id"], verdict=verdict, time_range=time_range, query_count=len(queries), evidence_ids=evidence_ids, results=results, actor=actor, note=note))
+            finding_id, finding["case_id"], verdict=verdict, time_range=time_range, query_count=len(queries), evidence_ids=evidence_ids,
+            results=results, actor=actor, note=note, recurrence=recurrence))
         # Mirror the latest recheck into the case finding for templates/exports; never touch statuses.
         for f in data.get("findings") or []:
             if isinstance(f, dict) and (f.get("finding_id") == finding_id or (not f.get("finding_id") and str(f.get("id") or "") == str(finding.get("local_id") or ""))):
                 f["finding_id"] = finding_id
-                f["last_recheck"] = {"id": record["id"], "ts": record["ts"], "verdict": verdict, "time_range": time_range, "evidence_ids": evidence_ids}
+                f["last_recheck"] = {"id": record["id"], "ts": record["ts"], "verdict": verdict, "time_range": time_range,
+                                     "evidence_ids": evidence_ids, "recurrence": {"level": recurrence["level"], "label": recurrence["label"]}}
         store.update_case(finding["case_id"], data=data, base=case["data"])
-        store.audit(actor, "finding.rechecked", "finding", finding_id, {"case_id": finding["case_id"], "verdict": verdict, "time_range": time_range, "evidence_ids": evidence_ids, "query_count": len(queries)})
+        store.audit(actor, "finding.rechecked", "finding", finding_id, {"case_id": finding["case_id"], "verdict": verdict, "time_range": time_range,
+                                                                       "evidence_ids": evidence_ids, "query_count": len(queries), "recurrence": recurrence["level"]})
 
     new_evidence = _store_results(store, finding["case_id"], actor, found, also)
     return {
         "finding_id": finding_id, "verdict": verdict, "note": note, "time_range": time_range,
-        "recheck": record, "evidence_ids": evidence_ids, "results": results,
+        "recheck": record, "evidence_ids": evidence_ids, "results": results, "recurrence": recurrence,
         "evidence": [{"id": e["id"], "title": e["title"], "row_count": e["row_count"], "result_hash": e["result_hash"]} for e in new_evidence],
     }
 
