@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% from "_case_table.html" import case_groups %}
+{% set is_hunt = kind == 'hunt' %}
+{% block title %}{{ 'Hunts' if is_hunt else 'Incidents' }}{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>{{ 'Hunts' if is_hunt else 'Incidents' }}</h1>
+    <p class="lede">{{ nav_counts.hunts if is_hunt else nav_counts.incidents }} open{% if filters.status or filters.phase or filters.q %} · {{ total|default(cases|length) }} match{{ 'es' if total|default(cases|length) == 1 else '' }} the filters{% else %} · {{ total|default(cases|length) }} in total{% endif %}</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn btn-primary" href="{{ '/hunts/new' if is_hunt else '/incidents/new' }}">{{ icon("plus") }} {{ 'New hunt' if is_hunt else 'New incident' }}</a>
+  </div>
+</section>
+
+{% set here = '/hunts' if is_hunt else '/incidents' %}
+{% set narrowed = [filters.status, filters.phase, filters.sort if (filters.sort or 'default') != 'default' else '']|select|list|length %}
+{% if cases or narrowed or filters.q %}
+<form autocomplete="off" method="get" class="list-bar filters" id="filterForm" role="search">
+  <label class="field-inline search-field">{{ icon("search") }}<span class="sr-only">Search {{ 'hunts' if is_hunt else 'incidents' }}</span><input type="search" name="q" value="{{ filters.q or '' }}" placeholder="Search title, ID, owner or technique"></label>
+  <details class="filter-menu" data-popover>
+    <summary class="btn">{{ icon("filter") }} Filter{% if narrowed %}<span class="nav-count">{{ narrowed }}<span class="sr-only"> set</span></span>{% endif %}</summary>
+    <div class="filter-panel stack">
+      <label class="field"><span>Status</span><select name="status">{% for k, v in [('', 'Open and closed'), ('open', 'Open'), ('closed', 'Closed')] %}<option value="{{ k }}"{% if (filters.status or '') == k %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+      <label class="field"><span>Stage</span><select name="phase"><option value="">All stages</option>{% for p in PHASES[kind] %}<option value="{{ p.id }}"{% if filters.phase == p.id %} selected{% endif %}>{{ p.number }} · {{ p.name }}</option>{% endfor %}</select></label>
+      <label class="field"><span>Sort</span><select name="sort">{% for k, v in [('default', 'Priority order' if is_hunt else 'Recently updated'), ('updated_desc', 'Newest activity'), ('created_desc', 'Newest first'), ('created_asc', 'Oldest first'), ('priority_desc', 'Highest priority'), ('title_asc', 'Title A to Z')] if not (k == 'priority_desc' and not is_hunt) and not (k == 'updated_desc' and not is_hunt) %}<option value="{{ k }}"{% if (filters.sort or 'default') == k %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+      <button class="btn btn-primary" type="submit">Apply</button>
+    </div>
+  </details>
+  {% if narrowed or filters.q %}<a href="{{ here }}" class="clear-filter">Clear</a>{% endif %}
+</form>
+{% endif %}
+
+{% if cases %}
+<section class="card case-card" aria-label="{{ 'Hunts' if is_hunt else 'Incidents' }}">{{ case_groups(cases, 'Priority' if is_hunt else 'Severity', filters.status or filters.phase or filters.q, pages is defined and pages > 1) }}</section>
+{% if pages is defined and pages > 1 %}
+{% set base = '?status=' ~ (filters.status or '') ~ '&phase=' ~ (filters.phase or '') ~ '&sort=' ~ (filters.sort or '') ~ '&page_size=' ~ page_size ~ '&q=' ~ ((filters.q or '')|urlencode) ~ '&page=' %}
+<nav class="pager" aria-label="Pages"><span>Page {{ page }} of {{ pages }}</span>{% if page > 1 %}<a class="btn btn-xs" href="{{ base }}{{ page - 1 }}">Previous</a>{% endif %}{% if page < pages %}<a class="btn btn-xs" href="{{ base }}{{ page + 1 }}">Next</a>{% endif %}</nav>
+{% endif %}
+{% else %}
+<div class="card empty">
+  <span class="empty-mark">{% if is_hunt %}{{ icon("hunt") }}{% else %}{{ icon("incident") }}{% endif %}</span>
+  <h2>{% if filters.status or filters.phase or filters.q %}No {{ 'hunts' if is_hunt else 'incidents' }} match these filters{% else %}No {{ 'hunts' if is_hunt else 'incidents' }} yet{% endif %}</h2>
+  <p class="muted">{{ 'Start with a hypothesis that can be tested and disproved.' if is_hunt else 'Open an incident from an alert or escalate a confirmed hunt.' }}</p>
+  <a class="btn btn-primary" href="{{ '/hunts/new' if is_hunt else '/incidents/new' }}">{{ 'Create a hunt' if is_hunt else 'Open an incident' }}</a>
+</div>
+{% endif %}
+{% endblock %}

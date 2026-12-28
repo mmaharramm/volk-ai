@@ -1,0 +1,25 @@
+# Local runtime data and secrets
+data/
+*.db
+*.db-wal
+*.db-shm
+secret.key
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

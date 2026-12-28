@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Audit log{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Audit log</h1>
+    <p class="lede" id="auditCount" role="status">Loading…</p>
+  </div>
+  <div class="head-actions"><button class="btn" type="button" id="auditCheck">Check for changes</button><a class="btn" href="/api/audit/export" download>{{ icon("download") }} Export (.jsonl)</a></div>
+</section>
+<div class="callout callout-quiet">Volk hides passwords and keys in new entries. Older entries can still contain some, on this page and in the export. They cannot be changed afterwards, so check the export before you share it.</div>
+<section class="card" id="auditResult" aria-labelledby="auditVerdict" hidden>
+  <h2 class="mb-8" id="auditVerdict" tabindex="-1"></h2>
+  <p id="auditWhy"></p>
+  <p class="muted small" id="auditHead"></p>
+  <form id="auditKnown" class="list-tools try-form"><label class="field"><span>Hash saved after an earlier check (optional)</span><input name="head" class="mono" autocomplete="off" spellcheck="false" pattern="\s*[0-9a-fA-F]{64}\s*" title="64 characters, 0 to 9 and a to f"></label><button class="btn" type="submit">Check again</button></form>
+</section>
+<div class="list-bar">
+  <label class="check-line"><input type="checkbox" id="auditAll"> <span>Show integrity records</span></label>
+  <div class="filters list-tools"><label class="field-inline search-field">{{ icon("search") }}<span class="sr-only">Filter entries</span><input type="search" id="auditQ" placeholder="Filter by actor, action or case"></label></div>
+</div>
+<div class="alert alert-danger" id="auditGaps" role="alert" hidden></div>
+<div class="card table-card" id="auditCard">
+  <div class="table-wrap">
+    <table class="data-table stack-table audit-table">
+      <thead><tr><th>No.</th><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Object</th><th>Detail</th></tr></thead>
+      <tbody id="auditRows"></tbody>
+    </table>
+  </div>
+</div>
+<div class="pager" id="auditMore" hidden><button class="btn btn-sm" type="button">Show more</button></div>
+<p class="fineprint" id="auditNote"></p>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, $ = (id) => document.getElementById(id), MAX = 1000, STEP = 100;
+  const own = (e) => e.action === 'evidence.recorded' || e.action === 'case.sealed';
+  let all = [], show = STEP;
+  function draw() {
+    const t = $('auditQ').value.trim().toLowerCase(), hidden = all.filter(own).length, kept = $('auditAll').checked ? all : all.filter(e => !own(e));
+    const box = document.createElement('table');
+    const hit = kept.filter(e => { if (!t) return true; if (JSON.stringify(e).toLowerCase().includes(t)) return true; box.innerHTML = V.auditRow(e, true); return box.textContent.toLowerCase().includes(t); });
+    $('auditCount').textContent = (all.length - hidden) + ' actions, ' + hidden + ' integrity records' + ($('auditAll').checked || !hidden ? '' : ' (hidden)') + (t ? ' · ' + hit.length + ' match the filter' : '');
+    $('auditRows').innerHTML = hit.slice(0, show).map(e => V.auditRow(e, true)).join('') || '<tr><td colspan="6" class="muted">' + (t ? 'No matching entry.' : 'No entries yet.') + '</td></tr>';
+    $('auditMore').hidden = hit.length <= show;
+    // Hidden records explain the jumps in the list. A number that is missing in the log itself is something else and must be said.
+    let gaps = 0; for (let i = 1; i < all.length; i++) gaps += all[i - 1].id - all[i].id - 1;
+    $('auditGaps').hidden = !gaps; $('auditGaps').textContent = gaps + (gaps === 1 ? ' number is' : ' numbers are') + ' missing in the stored log. Entries may have been removed.';
+    $('auditNote').textContent = (hidden && !$('auditAll').checked ? 'Integrity records are the hashes Volk stores for evidence and cases. They have their own numbers, so the list skips some. ' : '') + (all.length >= MAX ? 'This page shows and filters the newest ' + MAX + ' entries.' : '');
+  }
+  async function load() {
+    try { all = (await V.api('/api/audit?limit=' + MAX)).entries; draw(); }
+    catch (e) { $('auditCount').textContent = ''; $('auditRows').innerHTML = '<tr><td colspan="6"><div class="alert alert-danger">Could not load the audit log. ' + V.esc(e.message) + '</div></td></tr>'; }
+  }
+  $('auditAll').addEventListener('change', () => { show = STEP; draw(); });
+  $('auditQ').addEventListener('input', () => { show = STEP; draw(); });
+  $('auditMore').addEventListener('click', () => { show += STEP; draw(); });
+  async function check(head) {
+    const b = $('auditCheck'), out = $('auditResult'); b.disabled = true;
+    try {
+      const r = await V.api('/api/audit/verify' + (head ? '?head=' + encodeURIComponent(head) : ''));
+      $('auditVerdict').textContent = r.ok ? 'No changes found in the stored entries' : r.first_problem.entry_id ? 'Problem found at entry ' + r.first_problem.entry_id : 'Entries are missing or were rewritten';
+      $('auditWhy').textContent = r.ok
+        ? r.entries + ' entries checked at ' + V.utc(r.verified_at) + ' UTC. ' + (head ? 'The saved hash is still in the log.' : 'This check cannot notice that the newest entries were deleted. To find that out later, save the hash below outside Volk.') + (r.entries_before_chain ? ' ' + r.entries_before_chain + ' older entries were written before Volk protected the log, so changes made to them before that cannot be found.' : '')
+        : r.first_problem.reason;
+      $('auditHead').innerHTML = r.ok && r.head ? 'Hash of the newest entry: <code>' + V.esc(r.head) + '</code>' : '';
+      $('auditWhy').className = r.ok ? '' : 'alert alert-danger'; out.hidden = false; $('auditVerdict').focus();
+    } catch (e) { V.toast('The log could not be checked. ' + e.message, 'err'); }
+    b.disabled = false;
+  }
+  $('auditCheck').addEventListener('click', () => check(''));
+  $('auditKnown').addEventListener('submit', (e) => { e.preventDefault(); check(e.target.head.value.trim()); });
+  document.addEventListener('volk:reconnected', load); load();
+})();
+</script>
+{% endblock %}

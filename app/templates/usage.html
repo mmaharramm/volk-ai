@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Token usage{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Token usage</h1>
+    <p class="lede">Text sent to and received from AI models.</p>
+  </div>
+  <div class="head-actions"><span class="fresh" id="fresh"></span><a class="btn" href="/settings#budgets">Change limits</a></div>
+</section>
+<div id="body" class="is-live"><div class="loading-row"><div class="spinner sm"></div> Loading…</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, n = (x) => Number(x || 0).toLocaleString('en');
+  const table = (title, head, rows) => '<section class="card"><h2>' + title + '</h2><div class="table-wrap mt-12"><table class="data-table compact"><thead><tr><th>' + head + '</th><th class="num">Calls</th><th class="num">Sent</th><th class="num">Received</th><th class="num">Total</th></tr></thead><tbody>' + rows.map(r => '<tr><td>' + r.name + '</td><td class="num">' + n(r.calls) + '</td>' + (r.total_tokens ? '<td class="num">' + n(r.input_tokens) + '</td><td class="num">' + n(r.output_tokens) + '</td><td class="num"><strong>' + n(r.total_tokens) + '</strong></td>' : '<td class="num muted" colspan="3">No tokens counted</td>') + '</tr>').join('') + '</tbody></table></div></section>';
+  async function load() {
+    const box = document.getElementById('body');
+    let u;
+    try { u = await V.api('/api/usage?days=30'); } catch (e) { if (!box.querySelector('.kpi-grid')) box.innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; return; }
+    V.fresh(document.getElementById('fresh'), u.generated_at);
+    const b = u.budgets, cap = Number(b.max_tokens_per_day) || 0, used = u.today.total_tokens, pct = cap ? Math.min(100, used / cap * 100) : 0;
+    let h = '<section class="kpi-grid usage-kpis" aria-label="Totals"><div class="kpi"><div class="kpi-label">Today</div><div class="kpi-value">' + n(used) + '</div>' +
+      (cap ? '<div class="meter' + (pct >= 90 ? ' hot' : '') + '" role="img" aria-label="' + Math.round(pct) + ' percent of the daily limit"><i style="width:' + pct + '%"></i></div><div class="kpi-sub">' + n(b.daily_remaining) + ' left of ' + n(cap) + '. Runs stop when it reaches zero.</div>' : '<div class="kpi-sub">No daily limit is set.</div>') + '</div>' +
+      '<div class="kpi"><div class="kpi-label">All time</div><div class="kpi-value">' + n(u.totals.total_tokens) + '</div><div class="kpi-sub">' + n(u.totals.calls) + ' model calls. ' + (Number(b.max_tokens_per_run) ? 'Each run may use up to ' + n(b.max_tokens_per_run) + '.' : 'Runs have no limit.') + (u.totals.estimated_calls ? ' ' + n(u.totals.estimated_tokens) + ' tokens are estimates, because the provider did not report a count.' : '') + '</div></div></section>';
+    if (!u.totals.calls) { box.innerHTML = h + '<section class="card empty"><span class="empty-mark">' + V.icon('chart') + '</span><h2>No model calls yet</h2><p class="muted">Usage appears after the first AI run.</p><a class="btn btn-primary" href="/providers">Open models</a></section>'; return; }
+    if (!u.totals.total_tokens) h += '<div class="callout callout-quiet">None of the ' + n(u.totals.calls) + ' model calls has a token count. Counts appear after a run with a real AI provider. <a href="/providers">Models</a></div>';
+    const by = Object.fromEntries(u.by_day.map(d => [d.day, d])), days = [], end = new Date(u.generated_at);
+    for (let i = 29; i >= 0; i--) { const k = new Date(end - i * 864e5).toISOString().slice(0, 10); days.push(by[k] || { day: k, total_tokens: 0, calls: 0 }); }
+    const max = Math.max(...days.map(d => d.total_tokens), 1);
+    if (u.totals.total_tokens) h += '<section class="card"><div class="card-head"><h2>Tokens per day, last 30 days</h2><span class="muted small">' + (days.some(d => d.total_tokens) ? 'Highest: ' + n(max) : 'No tokens used') + '</span></div><div class="day-bars">' + days.map(d => '<div' + (d.total_tokens ? ' tabindex="0"' : '') + ' role="img" aria-label="' + d.day + ': ' + n(d.total_tokens) + ' tokens"><i style="height:' + (d.total_tokens ? Math.max(2, d.total_tokens / max * 100) : 0) + '%"></i><span class="tip">' + d.day + ': ' + n(d.total_tokens) + '</span></div>').join('') + '</div><div class="day-axis"><span>' + days[0].day + '</span><span>' + days[29].day + '</span></div>' +
+      '<details class="raw-details"><summary>Show as a table</summary><table class="data-table compact"><thead><tr><th>Day</th><th class="num">Calls</th><th class="num">Tokens</th></tr></thead><tbody>' + days.filter(d => d.calls).reverse().map(d => '<tr><td>' + d.day + '</td><td class="num">' + n(d.calls) + '</td><td class="num">' + n(d.total_tokens) + '</td></tr>').join('') + '</tbody></table></details></section>';
+    h += '<div class="two-col">' + table('By model', 'Model', u.by_model.map(m => Object.assign({ name: esc(m.model) + '<br><span class="muted small">' + esc(m.provider_name) + '</span>' }, m))) + table('By stage', 'Stage', u.by_stage.map(m => Object.assign({ name: esc(V.stages[m.stage] || V.words(m.stage)) }, m))) + '</div>' +
+      table('By case', 'Case', u.by_case.map(c => Object.assign({ name: c.case_id ? '<a href="/' + (c.case_id.startsWith('INC') ? 'incidents' : 'hunts') + '/' + encodeURIComponent(c.case_id) + '">' + esc(c.case_title || c.case_id) + '</a>' : 'No case' }, c)));
+    box.innerHTML = h;
+  }
+  document.addEventListener('volk:reconnected', load); load();
+  setInterval(() => { if (!document.hidden && !document.querySelector('.raw-details[open]')) load(); }, 30000);
+})();
+</script>
+{% endblock %}

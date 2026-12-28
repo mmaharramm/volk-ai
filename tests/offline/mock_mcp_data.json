@@ -1,0 +1,73 @@
+{
+  "tickets": [
+    {
+      "id": "INC-2041",
+      "summary": "Finance workstation FIN-WS-014 slow and showing unusual network connections",
+      "status": "open",
+      "priority": "P2",
+      "assignee": "SOC Tier 2",
+      "asset": "FIN-WS-014",
+      "comments": [
+        "User j.miller reported an invoice attachment would not open correctly before the machine became slow.",
+        "Endpoint telemetry shows EXCEL.EXE spawning powershell.exe. Escalated to Tier 2 for review."
+      ]
+    },
+    {
+      "id": "INC-2042",
+      "summary": "Scheduled backup service account reports LSASS access alert on BKUP-SRV-01",
+      "status": "closed",
+      "priority": "P4",
+      "assignee": "Platform Engineering",
+      "asset": "BKUP-SRV-01",
+      "comments": [
+        "Approved backup agent accesses LSASS during the nightly system-state backup window.",
+        "No memory dump file created; reviewed and closed as expected behaviour."
+      ]
+    },
+    {
+      "id": "INC-2043",
+      "summary": "WEB-PROD-03 serving errors after suspicious upload",
+      "status": "open",
+      "priority": "P1",
+      "assignee": "SOC Tier 2",
+      "asset": "WEB-PROD-03",
+      "comments": [
+        "Customer reports intermittent errors on the profile upload page.",
+        "A new file /uploads/avatar.php was created shortly before the errors started."
+      ]
+    },
+    {
+      "id": "INC-2044",
+      "summary": "a.novak cannot sign in after repeated MFA prompts",
+      "status": "open",
+      "priority": "P2",
+      "assignee": "Service Desk",
+      "asset": "FIN-LT-044",
+      "comments": [
+        "User reports repeated MFA notifications during a meeting.",
+        "User also reports missing email in their inbox."
+      ]
+    },
+    {
+      "id": "INC-2045",
+      "summary": "OPS-WS-007 network team noticed periodic outbound connections",
+      "status": "open",
+      "priority": "P3",
+      "assignee": "SOC Tier 2",
+      "asset": "OPS-WS-007",
+      "comments": [
+        "Network monitoring flagged regular five-minute HTTPS sessions to an unfamiliar domain."
+      ]
+    }
+  ],
+  "assets": [
+    {"hostname": "FIN-WS-014", "business_owner": "Finance Operations", "criticality": "business-important", "os": "Windows 11", "department": "Finance"},
+    {"hostname": "FIN-WS-021", "business_owner": "Finance Operations", "criticality": "business-important", "os": "Windows 11", "department": "Finance"},
+    {"hostname": "WEB-PROD-03", "business_owner": "Digital Platform", "criticality": "crown-jewel", "os": "Ubuntu 22.04", "department": "Engineering"},
+    {"hostname": "WEB-PROD-04", "business_owner": "Digital Platform", "criticality": "crown-jewel", "os": "Ubuntu 22.04", "department": "Engineering"},
+    {"hostname": "OPS-WS-007", "business_owner": "Operations", "criticality": "business-important", "os": "Windows 11", "department": "Operations"},
+    {"hostname": "FIN-LT-044", "business_owner": "Finance Operations", "criticality": "business-important", "os": "Windows 11", "department": "Finance"},
+    {"hostname": "IT-WS-002", "business_owner": "IT Operations", "criticality": "general", "os": "Windows 11", "department": "IT"},
+    {"hostname": "BKUP-SRV-01", "business_owner": "Infrastructure", "criticality": "crown-jewel", "os": "Windows Server 2022", "department": "IT"}
+  ]
+}

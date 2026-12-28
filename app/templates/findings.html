@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Findings{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Findings</h1>
+    <p class="lede">{{ nav_counts.findings }} awaiting decision</p>
+  </div>
+  <div class="head-actions"><a class="btn" id="exCsv" download>{{ icon("download") }} Export CSV</a><a class="btn" id="exMd" download>{{ icon("download") }} Export Markdown</a></div>
+</section>
+
+<div class="list-bar">
+  <div class="seg" id="queue" role="group" aria-label="Decision"><button type="button" data-queue="untriaged">Awaiting decision</button><button type="button" data-queue="">All</button></div>
+  <form class="filters list-tools" id="tools">
+    <label class="field-inline search-field">{{ icon("search") }}<span class="sr-only">Search findings</span><input type="search" name="q" placeholder="Search title, technique or host"></label>
+    <label class="field-inline"><span>AI assessment</span><select name="status"><option value="">Any</option>{% for k, v in FINDING_STATUSES.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+    <label class="field-inline"><span>Decision</span><select name="disposition"><option value="">Any</option><option value="untriaged">Awaiting decision</option></select></label>
+    <button class="btn btn-xs" type="button" id="clearBtn" hidden>Clear filters</button>
+  </form>
+</div>
+<div class="sev-filters is-live" id="sevFilters" role="group" aria-label="Filter by severity"></div>
+
+<div class="split is-live" id="split">
+  <div>
+    <div class="card split-list" id="list"><div class="loading-row"><div class="spinner sm"></div> Loading…</div></div>
+    <div class="pager" id="pager" hidden></div>
+    <p class="fresh" id="fresh"></p>
+  </div>
+  <section class="card split-detail" id="detail" aria-label="Selected finding" tabindex="-1" hidden></section>
+</div>
+<div class="card empty" id="nothing" hidden></div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, D = V.dispositions, $ = (id) => document.getElementById(id);
+  const SEV = {{ SEVERITIES|tojson }}, STAT = {{ FINDING_STATUSES|tojson }}, ORDER = ['critical', 'high', 'medium', 'low', 'info'], SIZE = 25;
+  const KEYS = ['severity', 'status', 'disposition', 'q', 'technique', 'entity', 'case_id'];
+  const RECHECK = { still_reproducible: 'Still matches', not_observed: 'No matches in this period', inconclusive: 'Inconclusive' };
+  const NOT_ASKED = { source_unknown: 'its connection is not recorded', source_missing: 'the original source was removed', source_changed: 'the original source now points to another product, tenant, repository or index', source_identity_missing: 'the original search has no recorded destination identity', source_disabled: 'the original source is switched off', source_not_read_only: 'the original source is not marked read-only', blocked: 'the read-only policy blocked it', failed: 'the search failed' };
+  // One line per search, always with its source: another source would prove nothing.
+  const asked = (list) => '<ul class="asked">' + list.map(q => '<li><strong>' + esc(q.source || 'Unknown source') + '</strong>: ' + (NOT_ASKED[q.code] ? 'not searched, ' + NOT_ASKED[q.code] : esc(q.row_count) + (q.row_count === 1 ? ' row' : ' rows') + (q.complete === false ? ', incomplete' : '')) + '<small>' + esc(q.title) + (q.error && q.code !== 'source_missing' && q.code !== 'source_disabled' ? '. ' + esc(q.error) : '') + '</small></li>').join('') + '</ul>';
+  const url = new URLSearchParams(location.search), f = {}, narrow = window.matchMedia('(max-width: 980px)');
+  KEYS.forEach(k => { f[k] = url.get(k) || ''; });
+  // The page starts with the work that is waiting. Links that name a filter or a finding get what they ask for.
+  if (!KEYS.some(k => f[k]) && !url.get('open') && url.get('show') !== 'all') f.disposition = 'untriaged';
+  let page = parseInt(url.get('page'), 10) || 1, rows = [], turn = 0, chosen = url.get('open') || '', drawn = '';
+  const tools = $('tools');
+  Object.entries(D).forEach(([k, v]) => tools.disposition.insertAdjacentHTML('beforeend', '<option value="' + k + '">' + v[0] + '</option>'));
+  const qs = (extra) => { const p = new URLSearchParams(); Object.entries(Object.assign({}, f, extra)).forEach(([k, v]) => { if (v) p.set(k, v); }); return p.toString(); };
+  const caseHref = (x) => (x.case_kind === 'incident' ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id);
+  const decided = (x) => (D[x.human_disposition] || [x.human_disposition])[0];
+  const refs = (ids) => '<div class="ev-refs">' + ids.map(e => '<button class="ev-link mono" type="button" data-evidence="' + esc(e) + '">' + esc(e) + '</button>').join('') + '</div>';
+  // The same writing as defang() on the server. An IPv6 address has at least two colons, an address with a port has one.
+  const safe = (i) => {
+    const v = String(i.value);
+    if (!/^(domain|ip|url|email|ipv4|ipv6)$/.test(i.type)) return v;
+    return /^ip(v6)?$/.test(i.type) && v.split(':').length > 2 ? v.replace(':', '[:]').replace(/\./g, '[.]') : v.replace(/^http/i, 'hxxp').replace(/^ftp:/i, 'fxp:').replace(/\./g, '[.]');
+  };
+
+  function html(x) {
+    const against = x.counter_evidence_ids || [], quotes = (x.evidence_quotes || []).filter(q => q && q.quote);
+    const quote = (q) => '<figure class="quote"><blockquote><code>' + esc(q.quote) + '</code></blockquote><figcaption>' + esc(q.field) + ', <button class="ev-link mono" type="button" data-evidence="' + esc(q.evidence_id) + '">' + esc(q.evidence_id) + '</button>' + (q.other_host ? ' <strong class="other-host">Row of another computer: ' + esc(q.other_host) + '</strong>' : '') + (q.other_user ? ' <strong class="other-host">Row of another user: ' + esc(q.other_user) + '</strong>' : q.user_not_compared ? ' <span class="muted">The user could not be compared: ' + esc(q.user_not_compared) + '</span>' : '') + '</figcaption></figure>';
+    const side = (yes) => quotes.filter(q => against.includes(q.evidence_id) !== yes).map(quote).join('');
+    const p = x.previous_triage || {}, closed = x.case_status === 'closed';
+    const on = x.handed_to ? '<p>This finding went to the incident. <a href="/incidents/' + encodeURIComponent(x.handed_to) + '#panel-findings">Continue in ' + esc(x.handed_to) + '</a></p>' : '';
+    const form = on ? on : closed ? '<p class="muted">The case is closed, so decisions can no longer be changed. Open a follow-up case if this finding was judged wrongly.</p>' : V.triageForm(x.id, x.human_disposition, x.triage_reason);
+    return '<div class="finding-id"><span class="sev sev-' + esc(x.severity) + '">' + esc(SEV[x.severity] || x.severity) + '</span><span class="mono">' + esc(x.id) + '</span></div>' +
+      '<h2>' + esc(x.title) + '</h2><p class="muted small"><a href="' + caseHref(x) + '#panel-findings">' + esc(x.case_title || x.case_id) + '</a>, found ' + esc(V.utc(x.created_at).slice(0, 16)) + ' UTC</p><p class="finding-summary">' + esc(x.summary) + '</p>' +
+      (x.not_reproduced_in ? '<p class="small">Not reproduced in ' + esc(x.not_reproduced_in) + '. The finding stays until a person decides.</p>' : '') +
+      (x.source === 'analyst' ? '<p class="small"><strong>' + esc(x.confidence_rationale || 'Recorded by an analyst.') + '</strong></p>' : '<div class="ai-opinion"><span class="ai-verdict" title="What the AI concluded">' + V.icon('cpu') + 'AI assessment: ' + esc(STAT[x.ai_status] || x.ai_status) + ', ' + esc(x.confidence) + ' confidence</span>' + (x.confidence_rationale ? '<span class="small">' + esc(x.confidence_rationale) + '</span>' : '') + '</div>') +
+      '<div class="for-against"><div><h3>Supporting evidence</h3>' + side(true) + (x.evidence_ids.length ? refs(x.evidence_ids) : '<p class="muted small">None cited.</p>') + '</div>' +
+      '<div><h3>Contradicting evidence</h3>' + side(false) + (against.length ? refs(against) : '<p class="muted small">None recorded.</p>') + ((x.alternative_explanations || []).length ? '<h4>Alternative explanations</h4><ul>' + x.alternative_explanations.map(a => '<li>' + esc(a) + '</li>').join('') + '</ul>' : '') + '</div></div>' +
+      '<section class="decide"><h3>Decision</h3>' +
+      (x.human_disposition ? '<p><span class="human-decision">' + esc(decided(x)) + '</span> ' + esc(x.triage_reason) + '</p><p class="muted small">' + esc(x.triaged_by) + ', ' + esc(V.utc(x.triaged_at).slice(0, 16)) + ' UTC' + (x.decided_in ? '. Decided in <a href="/hunts/' + encodeURIComponent(x.decided_in) + '#panel-findings">' + esc(x.decided_in) + '</a>' : '') + '</p>' + (on || closed ? form : '<details class="more"><summary>Change decision</summary>' + form + '</details>')
+        : (p.disposition ? '<p class="muted small">Earlier decision: ' + esc((D[p.disposition] || [p.disposition])[0]) + ' by ' + esc(p.by) + ', “' + esc(p.reason) + '”. Reopened because ' + esc(p.reopened_because) + '.</p>' : '') + form) + '</section>' +
+      (closed ? '' : '<section class="decide"><h3>Recheck</h3><form class="recheck-form list-tools" data-recheck="' + esc(x.id) + '"><label class="field-inline"><span>Period</span><select name="time_range"><option value="24h">Last 24 hours</option><option value="7d" selected>Last 7 days</option><option value="14d">Last 14 days</option><option value="30d">Last 30 days</option></select></label><button class="btn" type="submit">Run cited queries again</button></form><div data-rechecks="' + esc(x.id) + '" role="status"></div></section>') +
+      '<dl class="finding-facts">' +
+      ((x.iocs || []).length ? '<div><dt>Indicators (defanged)</dt><dd>' + V.few(x.iocs, i => '<code>' + esc(safe(i)) + '</code>', 'indicators') + '</dd></div>' : '') +
+      (x.entities.length ? '<div><dt>Assets involved</dt><dd>' + V.few(x.entities, e => '<a class="tag" href="/entities?type=' + encodeURIComponent(e.type) + '&value=' + encodeURIComponent(e.value) + '">' + esc(e.value) + '</a>') + '</dd></div>' : '') +
+      (x.technique_ids.length ? '<div><dt>ATT&amp;CK techniques</dt><dd>' + x.technique_ids.map(t => '<span class="tech-tag">' + esc(t) + '</span>').join('') + '</dd></div>' : '') + '</dl>';
+  }
+  const named = (c) => (c.results || []).some(q => 'code' in q);  // older rechecks did not store the source
+  async function rechecks(id) {
+    let r; try { r = await V.api('/api/findings/' + encodeURIComponent(id) + '/rechecks'); } catch (e) { return; }
+    document.querySelectorAll('[data-rechecks]').forEach(el => {
+      if (el.dataset.rechecks !== id) return;
+      el.innerHTML = r.rechecks.slice(0, 5).map(c => '<div class="rule-row"><div><strong>' + esc(RECHECK[c.verdict] || c.verdict) + '</strong><small>' + esc(V.utc(c.ts).slice(0, 16)) + ' UTC, ' + esc(c.actor) + ', period ' + esc(c.time_range) + '. ' + esc(named(c) ? c.note.split(' Not searched: ')[0] : c.note) + '</small>' + (named(c) ? asked(c.results) : '') + ((c.evidence_ids || []).length ? refs(c.evidence_ids) : '') + '</div></div>').join('');
+    });
+  }
+  function show(x, moved) {
+    const key = x.id + x.updated_at, d = $('detail');
+    document.querySelectorAll('#list .split-item').forEach(b => { if (b.dataset.id === x.id && !narrow.matches) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+    if (narrow.matches) { d.hidden = true; if (moved) { V.reader(x.id, '<div class="finding-card">' + html(x) + '</div>'); rechecks(x.id); } return; }
+    d.hidden = false;
+    // A refresh must not throw away a reason that is being typed.
+    if (key === drawn) return;
+    drawn = key; d.innerHTML = '<div class="finding-card">' + html(x) + '</div>'; rechecks(x.id);
+    d.scrollTop = 0;
+  }
+  function address() {
+    const q = qs({ page: page > 1 ? page : '', open: chosen, show: KEYS.some(k => f[k]) ? '' : 'all' });
+    history.replaceState(null, '', location.pathname + (q ? '?' + q : ''));
+  }
+  async function read() {
+    const get = () => V.api('/api/findings?sort=severity&page_size=' + SIZE + '&' + qs({ page: page }));
+    const [list, ...n] = await Promise.all([get(), ...ORDER.map(s => V.api('/api/findings?page_size=1&' + qs({ severity: s })).then(r => r.total))]);
+    if (page <= list.pages || !list.total) return { n, total: list.total, pages: list.pages, rows: list.findings };
+    page = list.pages;
+    return { n, total: list.total, pages: list.pages, rows: (await get()).findings };
+  }
+  async function load() {
+    const mine = ++turn;
+    ['q', 'status', 'disposition'].forEach(k => { if (tools[k] !== document.activeElement) tools[k].value = f[k]; });
+    document.querySelectorAll('[data-queue]').forEach(b => { if (b.dataset.queue === f.disposition) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+    $('exCsv').href = '/api/findings/export?format=csv&' + qs(); $('exMd').href = '/api/findings/export?format=md&' + qs();
+    const filtered = KEYS.some(k => f[k] && !(k === 'disposition' && f[k] === 'untriaged')); $('clearBtn').hidden = !filtered;
+    let r;
+    try { r = await read(); }
+    catch (e) { if (mine === turn) { $('fresh').textContent = ''; $('list').querySelectorAll('.load-error').forEach(x => x.remove()); $('list').insertAdjacentHTML('afterbegin', '<div class="alert alert-danger load-error">Could not load findings. ' + esc(e.message) + '</div>'); } return; }
+    const some = !r.total && !filtered && f.disposition && await V.api('/api/findings?page_size=1').then(x => x.total, () => 0);
+    if (mine !== turn) return;
+    rows = r.rows; address(); V.fresh($('fresh'), new Date().toISOString());
+    $('sevFilters').innerHTML = ORDER.map((s, i) => '<button type="button" class="sev-filter' + (r.n[i] ? ' has-any has-' + s : '') + '" data-sev="' + s + '" aria-pressed="' + (f.severity === s) + '"><b>' + r.n[i] + '</b> ' + esc(SEV[s] || s) + '</button>').join('');
+    $('split').hidden = !rows.length; $('nothing').hidden = !!rows.length;
+    if (!rows.length) { drawn = ''; $('list').innerHTML = ''; $('nothing').innerHTML = '<span class="empty-mark">' + V.icon(filtered ? 'filter' : 'finding') + '</span>' + (some && !filtered ? '<h2>No finding is awaiting decision</h2><button class="btn" type="button" id="showAll">Show all findings</button>' : filtered ? '<h2>No matching findings</h2><p class="muted">Clear a filter to see more.</p>' : '<h2>No findings yet</h2><p class="muted">Findings appear here after an AI run on a hunt or incident. An empty list means nothing has been analysed yet, not that you are clear.</p><a class="btn btn-primary" href="/hunts/new">New hunt</a>'); return; }
+    const held = document.activeElement && document.activeElement.closest('#list .split-item') ? document.activeElement.dataset.id : '';
+    $('list').innerHTML = rows.map(x => '<button class="split-item" type="button" data-id="' + esc(x.id) + '"><span class="sev-dot sev-' + esc(x.severity) + '" aria-hidden="true"></span><span><b>' + esc(x.title) + '</b><small>' + esc(SEV[x.severity] || x.severity) + ', ' + (x.human_disposition ? esc(decided(x)) : x.handed_to ? 'continues in ' + esc(x.handed_to) : 'awaiting decision') + '</small><small class="muted">' + esc(x.case_title) + '</small></span></button>').join('');
+    if (held) { const b = Array.from($('list').children).find(e => e.dataset.id === held); if (b) b.focus(); }
+    $('pager').hidden = r.pages < 2;
+    $('pager').innerHTML = '<span>' + r.total + ' findings, page ' + page + ' of ' + r.pages + '</span><button class="btn btn-xs" type="button" data-p="-1"' + (page < 2 ? ' disabled' : '') + '>Previous</button><button class="btn btn-xs" type="button" data-p="1"' + (page >= r.pages ? ' disabled' : '') + '>Next</button>';
+    show(rows.find(x => x.id === chosen) || rows[0], false);
+  }
+  const change = () => { page = 1; chosen = ''; load(); };
+  let timer;
+  tools.addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); f.q = tools.q.value.trim(); change(); });
+  tools.q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { f.q = tools.q.value.trim(); change(); }, 250); });
+  ['status', 'disposition'].forEach(k => tools[k].addEventListener('change', () => { f[k] = tools[k].value; change(); }));
+  $('queue').addEventListener('click', (e) => { const b = e.target.closest('[data-queue]'); if (b) { f.disposition = b.dataset.queue; change(); } });
+  $('nothing').addEventListener('click', (e) => { if (e.target.id === 'showAll') { f.disposition = ''; change(); } });
+  $('clearBtn').addEventListener('click', () => { const queue = f.disposition === 'untriaged' ? 'untriaged' : ''; KEYS.forEach(k => { f[k] = ''; }); tools.reset(); f.disposition = queue; change(); });
+  $('sevFilters').addEventListener('click', (e) => { const b = e.target.closest('[data-sev]'); if (b) { f.severity = f.severity === b.dataset.sev ? '' : b.dataset.sev; change(); } });
+  $('list').addEventListener('click', (e) => { const b = e.target.closest('.split-item'), x = b && rows.find(r => r.id === b.dataset.id); if (x) { chosen = x.id; address(); show(x, true); } });
+  $('pager').addEventListener('click', (e) => { const b = e.target.closest('[data-p]'); if (b) { page += +b.dataset.p; chosen = ''; load(); window.scrollTo(0, 0); } });
+  narrow.addEventListener('change', () => { drawn = ''; if (rows.length) show(rows.find(x => x.id === chosen) || rows[0], false); });
+  document.addEventListener('submit', async (e) => {
+    const form = e.target.closest('.recheck-form'); if (!form) return;
+    e.preventDefault();
+    const id = form.dataset.recheck, btn = form.querySelector('button'), label = btn.textContent, out = form.nextElementSibling;
+    btn.disabled = true; btn.textContent = 'Running…';
+    try { await V.api('/api/findings/' + encodeURIComponent(id) + '/recheck', 'POST', { time_range: form.time_range.value }); await rechecks(id); }
+    catch (ex) {
+      out.innerHTML = '<div class="alert alert-danger">' + esc(ex.message) + '</div>';
+      const x = rows.find(r => r.id === id) || {};
+      if (ex.code === 'case_closed_late') V.lateResult(ex, ex.data.case_id || x.case_id, () => { drawn = ''; load(); });
+      else if (ex.code === 'case_closed') { drawn = ''; load(); }
+    }
+    btn.disabled = false; btn.textContent = label;
+  });
+  document.addEventListener('volk:triaged', async () => { const inside = $('detail').contains(document.activeElement) || document.activeElement === document.body; await load(); if (inside && !$('detail').hidden) $('detail').focus({ preventScroll: true }); });
+  document.addEventListener('volk:reconnected', load);
+  const want = chosen;
+  load().then(async () => {
+    if (!want) return;
+    let x = rows.find(r => r.id === want);
+    if (!x) x = await V.api('/api/findings/' + encodeURIComponent(want)).then(r => r.finding).catch(() => null);
+    if (x) { chosen = x.id; address(); show(x, true); } else { chosen = ''; address(); V.toast('That finding no longer exists.', 'err'); }
+  });
+  setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]') && !(document.activeElement && document.activeElement.closest('.triage-form, .recheck-form'))) load(); }, 30000);
+})();
+</script>
+{% endblock %}

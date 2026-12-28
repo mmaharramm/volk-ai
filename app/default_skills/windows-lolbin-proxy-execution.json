@@ -1,0 +1,23 @@
+{
+  "key": "windows-lolbin-proxy-execution",
+  "name": "Built-in Windows proxy execution and WMI investigation",
+  "area": "endpoint",
+  "needs": "Windows process creation with full command lines, parent processes, loaded-module telemetry, WMI activity and file-write events",
+  "description": "Investigates misuse of signed and built-in Windows tools such as mshta, msiexec, regsvr32, rundll32, wmic, cmstp, installutil, regasm, msbuild, odbcconf and mavinject to fetch or run code, including the parent chain, loaded modules, child processes and network connections.",
+  "guidance": "Question: Which signed Windows utilities ran unusual scripts, remote content or exports, what launched them, and what followed?\n\n1. Check the source: Confirm process-creation logs retain full command lines, parent process, user, hash and signer for Windows hosts, and that module-load and file-write events exist where possible; Security 4688 needs Audit Process Creation plus the Include command line policy, and Sysmon event 7 for image loads is not installed by default. Count each tool's executions per host per week and check last-seen; if a source is missing, search EDR alerts, scheduled tasks, script-host logs and file-write telemetry, and record which sources answered; check WMI activity and event-subscription logs where available.\n\n2. Main search: Search 7 days either side of the alert for mshta.exe (local or http(s) .hta, inline vbscript/jscript, URL argument), msiexec.exe (/i, /q, /qn with an http(s) or UNC package path, or unusual transforms), regsvr32.exe (/s /n /u /i:... scrobj.dll or a remote scriptlet), rundll32.exe (a DLL plus export or ordinal ,#N, a UNC share path, javascript: or mshtml entry) and wmic.exe where installed (process call create, os get, shadowcopy delete, /node remote). Also review cmstp.exe with an INF profile or remote COM scriptlet, installutil.exe or regsvcs.exe/regasm.exe on a .NET binary, msbuild.exe with an XML project containing inline tasks, odbcconf.exe with /S /A {REGSVR ...}, and mavinject.exe with a process ID and /INJECTRUNNING DLL path. Return host, user, time, full command line, parent, integrity level, hash, signer, files written and network destination.\n\n3. Wider search: Pivot on the DLL, scriptlet, MSI package, URL, export name, hash, a copy of a signed binary in a user path, parent and user. Search all hosts for the same command fragment or file; search proxy, DNS and firewall logs for the URL, and child processes for droppers or downloaders. Check module loads for DLLs from temp, AppData, ProgramData or UNC paths and for names that do not fit the binary's expected modules.\n\n4. Pivots: For each execution follow children (cmd, PowerShell, wscript, cscript, rundll32, mshta, curl), files written, registry or task changes, service creation and outbound connections; search the parent document, email, browser download or script that launched the tool.\n\n5. Before and after: Extend 48 to 72 hours both ways; find delivery and the first execution before the alert, and persistence, credential access, discovery or lateral movement after it.\n\n6. Harmless lookalikes to tell apart: Installers, vendor updaters, Windows management scripts, software deployment tools, printer and control-panel applets, signed MSI installs and documented IT automation using wmic look the same. Check signer and path, whether the parent is an approved installer or management agent, whether the same command repeats across the fleet, whether the remote host or URL belongs to an approved vendor, and whether the user is an administrator performing documented work.\n\n7. What no hits does and doesn't mean: No hits only means the covered logs contain no matching proxy-tool execution. Renamed copies, missing command-line auditing, absent module-load telemetry, in-memory or remote scriptlets, and WMI activity outside the searched source stay invisible, so an empty result does not show a host is clean.\n\nFor the analyst: validate the binary signer and hash, inspect the scriptlet, MSI or DLL safely offline, compare with change and deployment records, and preserve the command line and loaded modules.",
+  "technique_ids": [
+    "T1218.005",
+    "T1218.007",
+    "T1218.010",
+    "T1218.011",
+    "T1218.003",
+    "T1218.004",
+    "T1218.008",
+    "T1218.009",
+    "T1218.013",
+    "T1127.001",
+    "T1047"
+  ],
+  "sources": [],
+  "known_test": "On a lab Windows host, start mshta.exe with a local test .hta that shows a short message and exits, then run wmic.exe os get caption; the search should return both processes with parent, user and command line."
+}

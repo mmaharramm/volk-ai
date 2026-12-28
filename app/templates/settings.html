@@ -1,0 +1,235 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, secret, choice %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<section class="page-head"><div><h1>Settings</h1></div></section>
+
+<div class="method-layout settings-layout">
+  <nav class="method-nav card" aria-label="Settings sections">
+    <a href="#account">My account</a>
+    {% if accounts and may_configure %}<a href="#people">People</a>{% endif %}
+    {% if may_configure %}<a href="#access">Permissions</a>{% endif %}
+    <a href="#general">General</a>
+    <a href="#data-policy">Data sent to AI</a>
+    <a href="#budgets">Token limits</a>
+    <a href="#retention">Retention</a>
+    <a href="#own-patterns">Your own words to hide</a>
+    <a href="#guard">Response actions</a>
+    <a href="#rules">Query rules</a>
+    <a href="#system">System</a>
+  </nav>
+  <div>
+  <section class="card" id="account">
+    <div class="card-head"><h2>My account</h2>{% if accounts %}<span class="muted small">Signed in as <strong>{{ signed_in_as }}</strong>, {{ 'admin' if may_configure else 'analyst' }}</span>{% endif %}</div>
+    {% if accounts %}
+    <div class="form-actions form-actions-start"><button class="btn" type="button" id="passwordBtn">Change password</button><button class="btn" type="button" id="everywhereBtn">Sign out on all devices</button></div>
+    {% else %}
+    <p>Everybody signs in with one shared password, so the audit log cannot say who did something. The shared password stops working once the first account exists.</p>
+    <a class="btn btn-primary" href="/setup">Create your account</a>
+    {% endif %}
+  </section>
+  {% if accounts and may_configure %}
+  <section class="card" id="people">
+    <div class="card-head"><div><h2>People</h2><p class="muted small">Each person signs in with their own account.</p></div><button class="btn" type="button" id="addPersonBtn">{{ icon('plus') }} Add a person</button></div>
+    <div id="peopleRows"><p class="muted">Loading…</p></div>
+  </section>
+  {% endif %}
+  <form id="settingsForm">
+    <section class="card stack" id="general">
+      <h2>General</h2>
+      <label class="field"><span>Workspace name</span><input name="workspace_name" value="{{ workspace_name }}" maxlength="80"></label>
+      <label class="field"><span>Your own domains</span><input name="ti_owned_domains" value="{{ (owned_domains or [])|join(', ') }}" placeholder="example.com, example.local"><small>Never sent to threat intelligence. Volk also needs them to judge searches for domains and senders. <a href="/intel">Threat intelligence</a></small></label>
+    </section>
+    <section class="card stack" id="data-policy">
+      <h2>Data sent to AI</h2>
+      <p>Volk sends evidence to the AI provider with real host names, user names, addresses and command lines. It hides the passwords and keys it recognizes, but it cannot recognize all of them. Use a provider your organization has approved, or a local model.</p>
+      <p class="list-tools"><a class="btn btn-sm" href="/providers">Choose a model</a><a class="btn btn-sm" href="#own-patterns">Hide your own words</a></p>
+    </section>
+    <section class="card stack" id="budgets">
+      <h2>Token limits</h2>
+      <div class="field-grid">
+        <label class="field"><span>Token limit per AI run</span><input name="max_tokens_per_run" type="number" min="0" step="1000" placeholder="Loading…"><small>A run stops here and is marked incomplete. 0 means no limit.</small></label>
+        <label class="field"><span>Token limit per day</span><input name="max_tokens_per_day" type="number" min="0" step="1000" placeholder="Loading…"><small>Shared by all cases. 0 means no limit. <a href="/usage">See usage</a></small></label>
+      </div>
+    </section>
+    <section class="card stack" id="retention">
+      <h2>Data retention</h2>
+      <label class="field"><span>Keep closed hunts and incidents (days)</span><input name="case_retention_days" type="number" min="0" max="3650" value="{{ case_retention_days }}"{% if not may_configure %} disabled{% endif %}><small>0 keeps everything. Expired closed cases and their submitted conversations are removed together. Unsent drafts stay until deleted. Open cases are never removed. The audit log keeps a record of each removal.</small></label>
+    </section>
+    {% if may_configure %}
+    <div class="save-bar"><button type="submit" class="btn btn-primary">Save settings</button><span class="muted small">Saves General, Token limits and retention.</span></div>
+    <div class="alert alert-success" id="settingsOk" hidden>Settings saved.</div>
+    <div class="alert alert-danger" id="settingsError" hidden></div>
+    {% else %}<p class="muted small">Only an admin can change workspace settings.</p>{% endif %}
+  </form>
+
+  {% if may_configure %}
+  <section class="card stack" id="access">
+    <div><h2>Who may change what</h2><p class="muted small">Every account can work on hunts and incidents. Open other areas to every account, or keep them with admins. Accounts, workspace settings, AI recordings and local commands stay with admins.</p></div>
+    {% set AREA_HELP = {'skills': 'Create, edit and delete skills.', 'templates': 'Create, edit and delete hunt and incident templates.', 'patterns': 'See, add and remove words and formats hidden from the AI.', 'sources': 'Add, test and change data sources and threat intelligence providers.', 'models': 'Add, test and change AI models.', 'notifications': 'Add, test and change notification channels.'} %}
+    <form id="accessForm" class="stack">
+      {% for key, label in area_labels %}
+      <label class="check-line"><input type="checkbox" name="everybody_may" value="{{ key }}"{% if key in everybody_may %} checked{% endif %}> <span>{{ label }}<small>{{ AREA_HELP.get(key, '') }}</small></span></label>
+      {% endfor %}
+      <div class="form-actions form-actions-start"><button class="btn" type="submit">Save permissions</button></div>
+      <div class="alert alert-success" id="accessOk" hidden>Permissions saved.</div>
+      <div class="alert alert-danger" id="accessError" hidden></div>
+    </form>
+  </section>
+  {% endif %}
+
+  <section class="card stack" id="own-patterns">
+    <div class="card-head"><div><h2>Your own words to hide</h2><p class="muted small">Volk replaces them with [team secret hidden] before anything goes to the AI, for example a project name or a customer number. The stored evidence stays as it is.</p></div>{% if may.patterns %}<span class="muted small" id="patternCount"></span>{% endif %}</div>
+    {% if may.patterns %}
+    <div id="patternRows"><p class="muted">Loading…</p></div>
+    <form id="patternForm" class="stack">
+      <h3>Add a word or format</h3>
+      <p class="small"><strong>Enter names and formats here, never a real password.</strong> Accounts with access can read this list, and it is stored as readable text.</p>
+      {{ choice('kind', 'What to hide', [('word', 'Word', 'Always the same text, such as ACME-Phoenix'), ('format', 'Format', 'Parts of it change, such as ACME-####')], 'word', id='patternKind') }}
+      <div class="field-grid">
+        <label class="field"><span id="patternLabel">Word</span><input name="text" class="mono" maxlength="100" required autocomplete="off" spellcheck="false" placeholder="ACME-Phoenix" aria-describedby="patternSigns"><small id="patternSigns"></small></label>
+        <label class="field"><span>Note <small>(optional)</small></span><input name="note" maxlength="200" placeholder="For example: customer numbers"></label>
+        <label class="field span-2"><span>Example text <small>(optional, not stored)</small></span><input name="try" maxlength="5000" autocomplete="off" placeholder="Ticket ACME-1234 was opened"><small>"Check" shows what would be hidden in it.</small></label>
+      </div>
+      <div id="patternResult" role="status"></div>
+      <div class="alert alert-danger" id="patternError" role="alert" hidden></div>
+      <div class="form-actions form-actions-start"><button class="btn" type="submit" value="check">Check</button><button class="btn" type="submit" value="save" id="patternSave">Add</button></div>
+    </form>
+    {% else %}<p class="muted">You do not have permission to see or change this list.</p>{% endif %}
+  </section>
+
+  <section class="card" id="guard">
+    <div class="card-head"><h2>Response actions</h2><span class="guard-stamp">{{ icon("shield") }} Read-only is enforced in code</span></div>
+    <div class="guard-state">
+      {{ icon("lock") }}
+      <div><strong>Execution mode: {{ execution_mode.replace('_', ' ') }}</strong><p class="muted small">Write capabilities registered: <strong>{{ guard.registered_write_capabilities }}</strong>. Volk v0.1 cannot isolate hosts, kill processes, quarantine files, disable users, revoke sessions, block indicators or create exclusions. There is no hidden button and no AI tool for it.</p></div>
+    </div>
+    <h3>How this is enforced</h3>
+    <ul class="clean-list small">
+      <li><strong>No write API exists.</strong> Connectors can only test a connection and run a read-only query.</li>
+      <li><strong>Tools are separate from the model.</strong> The model can only emit a response recommendation; Volk never turns it into a write call.</li>
+      <li><strong>AI cannot approve.</strong> Even in the future action framework, roles of <code>ai_agent</code> are denied and approvers must be named humans.</li>
+      <li><strong>Response plans are labelled.</strong> Every action carries <code>executed: false</code> and <code>requires_human_authorisation: true</code>.</li>
+    </ul>
+    <a class="btn btn-sm" href="/methodology#roe">Read rules of engagement</a>
+    {% set policy = guard.policy.approval %}
+    <h3 id="approval">Who approves a response action</h3>
+    <p class="muted small" id="approvalState">{% if policy.mode == 'one_person' %}One person approves a response action alone, including their own request.{% else %}{{ policy.approvals }} approval{{ 's' if policy.approvals != 1 else '' }} from other people with the role {{ policy.roles|join(' or ') }} {{ 'are' if policy.approvals != 1 else 'is' }} required.{% endif %} The AI cannot approve. No response action can run in v0.1.</p>
+    {% if may_configure %}
+    <form id="approvalForm" class="stack">
+      <fieldset class="pick-list"><legend>Who decides</legend><div>
+        <div class="pick"><label class="check-line"><input type="radio" name="approval_mode" value="one_person"{% if policy.mode == 'one_person' %} checked{% endif %}><span>One person decides alone<small>Also about their own request.</small></span></label></div>
+        <div class="pick"><label class="check-line"><input type="radio" name="approval_mode" value="team"{% if policy.mode == 'team' %} checked{% endif %}><span>A team approval workflow<small>Other people with chosen roles approve.</small></span></label></div>
+      </div></fieldset>
+      <div id="teamPolicy" class="field-grid"{% if policy.mode != 'team' %} hidden{% endif %}>
+        <label class="field"><span>Number of approvals</span><select name="approval_count">{% for n in (1,2,3) %}<option value="{{ n }}"{% if policy.approvals == n %} selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
+        <fieldset class="pick-list"><legend>Roles that may approve</legend><div>{% for role in ('analyst','manager','admin') %}<div class="pick"><label class="check-line"><input type="checkbox" name="approval_roles" value="{{ role }}"{% if role in policy.roles %} checked{% endif %}><span>{{ role|capitalize }}</span></label></div>{% endfor %}</div></fieldset>
+      </div>
+      <div class="form-actions form-actions-start"><button class="btn" type="submit">Save approval policy</button></div>
+      <div class="alert alert-success" id="approvalOk" hidden>Approval policy saved.</div>
+      <div class="alert alert-danger" id="approvalError" hidden></div>
+    </form>
+    {% else %}<p class="muted small">Only an admin can change the approval policy.</p>{% endif %}
+    <details class="more"><summary>Requirements for a future containment feature (not implemented)</summary>
+    <p class="muted small">The independent policy module <code>app/action_guard.py</code> already defines what a future write action would have to pass. None of it is executable in v0.1.</p>
+    <div class="policy-grid">
+      <div class="policy-item"><span>1</span><strong>Explicit deployment mode</strong><small>Separate opt-in; startup refuses anything other than read-only today.</small></div>
+      <div class="policy-item"><span>2</span><strong>Named requestor</strong><small>A named person requests containment, never an AI.</small></div>
+      <div class="policy-item"><span>3</span><strong>Approval policy</strong><small>One person alone by default, or the team's own approval workflow; the AI cannot approve.</small></div>
+      <div class="policy-item"><span>4</span><strong>Target grounded in evidence</strong><small>Target must exist in the incident's evidence graph.</small></div>
+      <div class="policy-item"><span>5</span><strong>Allow-list &amp; blast radius</strong><small>Only pre-approved action and target types.</small></div>
+      <div class="policy-item"><span>6</span><strong>Expiring, single-use approval</strong><small>Bound to one action, one target, one reason, 30-minute expiry.</small></div>
+      <div class="policy-item"><span>7</span><strong>Dry-run + rollback note</strong><small>Both recorded before any execution.</small></div>
+      <div class="policy-item"><span>8</span><strong>Full audit</strong><small>Actor, policy version, approvals, request and result are recorded.</small></div>
+    </div>
+    <details class="raw-details"><summary>Action vocabulary (definitions only)</summary><div class="tags">{% for k in guard.supported_actions %}<span class="tag">{{ k }}</span>{% endfor %}</div></details>
+    </details>
+  </section>
+
+  <section class="card" id="rules">
+    <div class="card-head"><div><h2>Query rules</h2><p class="muted small">Always on, for every query and tool call. They cannot be changed here. Case-specific rules live on each case. <a href="/tools">See what the AI may use</a></p></div></div>
+    <div id="ruleRows"><p class="muted">Loading…</p></div>
+    <form id="tryForm" class="list-tools try-form"><label class="field"><span>Try a query against the rules</span><input name="query" class="mono" placeholder="DeviceProcessEvents | take 10" required></label><button class="btn" type="submit">Check</button></form>
+    <div id="tryResult" role="status"></div>
+  </section>
+
+  <section class="card" id="system">
+    <div class="card-head"><h2>System</h2><span class="badge">{{ 'accounts' if accounts else 'shared password' }}</span></div>
+    <div class="kv-list">
+      <div><span>Version</span><code>{{ version }}</code></div>
+      <div><span>Data directory</span><code>{{ data_dir }}</code></div>
+      <div><span>Database</span><code>{{ db_path }}</code></div>
+      <div><span>Execution mode</span><code>{{ execution_mode }}</code></div>
+      <div><span>Sign-in</span><span>{{ 'Own account for each person.' if accounts else 'One shared password (VOLK_PASSWORD).' }}</span></div>
+      <div><span>Secrets</span><span>Encrypted at rest with <code>secret.key</code> (mode 600). Never returned by the API.</span></div>
+      <div><span>External exposure</span><span>Server binds to <code>{{ config.bind_host }}</code> only by default. Do not expose without TLS, auth and network controls.</span></div>
+    </div>
+  </section>
+  </div>
+</div>
+{% if accounts %}
+<dialog class="modal modal-confirm" id="passwordDialog" aria-labelledby="passwordTitle"><form class="modal-body stack" id="ownPassword" method="post" data-twice>
+  <h2 id="passwordTitle">Change password</h2><p class="muted">Your other devices are signed out. This one stays signed in.</p>
+  <input type="text" name="username" value="{{ signed_in_as }}" autocomplete="username" hidden>
+  {{ secret('current', 'Present password', 'current-password') }}
+  {{ secret('password', 'New password', 'new-password', 'At least 12 characters. A few words in a row work well.') }}
+  {{ secret('password_again', 'New password again', 'new-password') }}
+  <div class="alert alert-danger" role="alert" hidden></div>
+  <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Change password</button></div>
+</form></dialog>
+{% if may_configure %}
+<dialog class="modal modal-confirm" id="personDialog" aria-labelledby="personTitle"><form class="modal-body stack" id="personForm">
+  <h2 id="personTitle">Add a person</h2>
+  <label class="field"><span>Name</span><input name="name" autocomplete="off" autocapitalize="none" spellcheck="false" required minlength="2" maxlength="32"><small>2 to 32 small letters, digits, dots, hyphens or underscores. It starts with a letter.</small></label>
+  <label class="field"><span>Role</span><select name="role"><option value="analyst">Analyst</option><option value="admin">Admin</option></select><small>Analysts work on cases and close them. Admins also change settings, data sources, models and people.</small></label>
+  <div class="alert alert-danger" role="alert" hidden></div>
+  <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Add</button></div>
+</form></dialog>
+{% endif %}{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if may.patterns %}<script src="{{ url_for('static', path='patterns.js') }}"></script>{% endif %}
+{% if accounts %}<script src="{{ url_for('static', path='auth.js') }}"></script>
+<script src="{{ url_for('static', path='people.js') }}"></script>{% endif %}
+<script>
+(function () {
+  const form = document.getElementById('settingsForm');
+  const ok = document.getElementById('settingsOk'); const err = document.getElementById('settingsError');
+  const caps = ['max_tokens_per_run', 'max_tokens_per_day'];
+  Volk.api('/api/usage').then(u => caps.forEach(k => { form[k].value = u.budgets[k] || 0; })).catch(() => caps.forEach(k => { form[k].placeholder = 'Could not load'; }));
+  const budgets = (fd) => Object.fromEntries(caps.filter(k => fd.get(k) !== '').map(k => [k, parseInt(fd.get(k), 10)]));
+  Volk.api('/api/policy').then(p => { document.getElementById('ruleRows').innerHTML = p.rules.map(r => '<div class="rule-row"><div><strong>' + Volk.esc(r.label) + '</strong><small>' + Volk.esc(r.description) + '</small></div><span class="badge">' + (r.category === 'mcp' ? 'Tools' : 'Queries') + '</span></div>').join('');
+    // The rules arrive after the page and push the sections below them down.
+    const at = /^#(rules|system)$/.test(location.hash) && document.querySelector(location.hash); if (at) at.scrollIntoView({ behavior: 'auto' }); }).catch(e => { document.getElementById('ruleRows').innerHTML = '<div class="alert alert-danger">' + Volk.esc(e.message) + '</div>'; });
+  document.getElementById('tryForm').addEventListener('submit', async (e) => {
+    e.preventDefault(); const out = document.getElementById('tryResult');
+    try { const r = await Volk.api('/api/policy/check', 'POST', { query: e.target.query.value }); out.innerHTML = r.allowed ? '<div class="alert alert-success">Allowed. No built-in rule blocks this query.</div>' : '<div class="alert alert-danger"><strong>Blocked.</strong> ' + Volk.esc(r.violations.map(v => v.message).join(' ')) + '</div>'; }
+    catch (ex) { out.innerHTML = '<div class="alert alert-danger">' + Volk.esc(ex.message) + '</div>'; }
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); ok.hidden = true; err.hidden = true; const fd = new FormData(form);
+    try { await Volk.api('/api/settings', 'POST', { workspace_name: fd.get('workspace_name'), ti_owned_domains: fd.get('ti_owned_domains') || '', case_retention_days: parseInt(fd.get('case_retention_days') || '0', 10), ...budgets(fd) }); ok.hidden = false; Volk.toast('Settings saved.', 'ok'); setTimeout(() => location.reload(), 700); }
+    catch (ex) { err.textContent = ex.message; err.hidden = false; }
+  });
+  const access = document.getElementById('accessForm');
+  if (access) access.addEventListener('submit', async (e) => {
+    e.preventDefault(); const okA = document.getElementById('accessOk'), errA = document.getElementById('accessError'); okA.hidden = true; errA.hidden = true;
+    const areas = Array.from(access.querySelectorAll('[name=everybody_may]:checked')).map(x => x.value);
+    try { await Volk.api('/api/settings', 'POST', { everybody_may: areas }); okA.hidden = false; Volk.toast('Permissions saved.', 'ok'); }
+    catch (ex) { errA.textContent = ex.message; errA.hidden = false; }
+  });
+  const approval = document.getElementById('approvalForm');
+  if (approval) {
+    const team = document.getElementById('teamPolicy'), syncTeam = () => { team.hidden = approval.elements.approval_mode.value !== 'team'; };
+    approval.querySelectorAll('[name=approval_mode]').forEach(r => r.addEventListener('change', syncTeam));
+    approval.addEventListener('submit', async (e) => {
+      e.preventDefault(); const okP = document.getElementById('approvalOk'), errP = document.getElementById('approvalError'); okP.hidden = true; errP.hidden = true;
+      const mode = approval.elements.approval_mode.value, roles = Array.from(approval.querySelectorAll('[name=approval_roles]:checked')).map(x => x.value);
+      const body = mode === 'team' ? { approval_policy: { mode, approvals: parseInt(approval.elements.approval_count.value, 10), roles } } : { approval_policy: { mode } };
+      try { await Volk.api('/api/settings', 'POST', body); okP.hidden = false; Volk.toast('Approval policy saved.', 'ok'); }
+      catch (ex) { errP.textContent = ex.message; errP.hidden = false; }
+    });
+  }
+})();
+</script>
+{% endblock %}

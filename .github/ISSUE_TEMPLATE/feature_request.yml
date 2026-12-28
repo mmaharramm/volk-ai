@@ -1,0 +1,50 @@
+name: Feature request
+description: Suggest an integration, workflow improvement or usability change.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Volk is read-only in v0.1 and prioritizes evidence quality, explicit coverage limits and analyst review. Do not include real tenant data or credentials.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow gap
+      description: What are you trying to do, and what blocks you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe the workflow and why it fits Volk's read-only, evidence-first approach.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Data source / connector
+        - Threat intelligence
+        - AI provider / model
+        - Investigation workflow / methodology
+        - Evidence, graph or coverage
+        - UI / accessibility
+        - Packaging / installation / docs
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Privacy, read-only and coverage impact
+      description: What new data leaves the host, what permissions are needed, and how should uncertain coverage be shown?
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Confirmation
+      options:
+        - label: This request does not require write/containment actions or hidden data exfiltration.
+          required: true

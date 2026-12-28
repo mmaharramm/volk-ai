@@ -1,0 +1,71 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -c constraints.txt -e ".[dev]"
+      - run: pytest
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+      - run: uv build
+      - run: python scripts/release_manifest.py dist/*.whl dist/*.tar.gz
+      - name: Install wheel outside the checkout
+        run: |
+          python -m venv /tmp/volk-smoke
+          /tmp/volk-smoke/bin/python -m pip install -c constraints.txt dist/*.whl
+          cd /tmp
+          VOLK_DATA_DIR=/tmp/volk-smoke-data /tmp/volk-smoke/bin/volk init
+          VOLK_DATA_DIR=/tmp/volk-smoke-data /tmp/volk-smoke/bin/volk version
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+      - run: uv build
+      - name: Install browser extra and wheel outside the checkout
+        run: |
+          python -m venv /tmp/volk-browser
+          /tmp/volk-browser/bin/python -m pip install -c constraints.txt playwright dist/*.whl
+          /tmp/volk-browser/bin/python -m playwright install --with-deps chromium
+      - name: Browser smoke on a fresh setup
+        run: |
+          cd /tmp
+          PATH="/tmp/volk-browser/bin:$PATH" python "$GITHUB_WORKSPACE/scripts/browser_smoke.py" --browser chromium
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5
+      - run: uvx --from pip-audit==2.10.1 pip-audit -r constraints.txt
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - run: docker build -t volk:ci .
+      - run: docker run --rm --entrypoint sh volk:ci -c 'volk version && VOLK_DATA_DIR=/tmp/volk-data volk init && test -f /tmp/volk-data/volk.db'

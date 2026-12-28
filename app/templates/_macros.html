@@ -1,0 +1,25 @@
+{% macro icon(name) %}<svg class="ico" aria-hidden="true"><use href="#i-{{ name }}"/></svg>{% endmacro %}
+
+{# Two or three fixed choices that a person can see at once. options: [(value, text, explanation)] #}
+{% macro choice(name, label, options, selected='', id='', required=False) %}<fieldset class="field choice"{% if id %} id="{{ id }}"{% endif %}><legend>{{ label }}</legend><div>{% for value, text, help in options %}<label><input type="radio" name="{{ name }}" value="{{ value }}"{% if value|string == selected|string %} checked{% endif %}{% if required %} required data-missing="Choose one first."{% endif %}><span>{{ text }}{% if help %}<small>{{ help }}</small>{% endif %}</span></label>{% endfor %}</div></fieldset>{% endmacro %}
+{# What matters when a person chooses a data source. #}
+{% macro source_state(c) %}{{ {'connected': '', 'error': ' (last test failed)'}.get(c.status, ' (not tested)') }}{% endmacro %}
+
+{# A password with a button to show it. The button appears only when the script runs. #}
+{% macro secret(name, label, complete, hint='', focus=False, placeholder='', mark=False) %}
+<div class="field"><label for="f-{{ name }}">{{ label }}</label>
+  <div class="secret-field{{ ' with-mark' if mark }}">{% if mark %}{{ icon('lock') }}{% endif %}<input type="password" id="f-{{ name }}" name="{{ name }}" autocomplete="{{ complete }}"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %} required{% if hint %} aria-describedby="h-{{ name }}"{% endif %}{% if focus %} autofocus{% endif %}><button type="button" class="secret-show" aria-controls="f-{{ name }}" aria-pressed="false" aria-label="Show {{ label|lower }}" title="Show {{ label|lower }}" hidden>{{ icon('eye') }}{{ icon('eye-off') }}</button></div>
+  {% if hint %}<small id="h-{{ name }}">{{ hint }}</small>{% endif %}</div>
+{% endmacro %}
+{# A text field with a sign in it, for the pages before Volk opens. #}
+{% macro marked(name, label, sign, value='', hint='', attrs='') %}
+<div class="field"><label for="f-{{ name }}">{{ label }}</label>
+  <div class="secret-field with-mark">{{ icon(sign) }}<input id="f-{{ name }}" name="{{ name }}" value="{{ value }}" autocapitalize="none" spellcheck="false" required{% if hint %} aria-describedby="h-{{ name }}"{% endif %} {{ attrs|safe }}></div>
+  {% if hint %}<small id="h-{{ name }}">{{ hint }}</small>{% endif %}</div>
+{% endmacro %}
+{% macro go(text) %}<button type="submit" class="btn btn-go">{{ text }}{{ icon('arrow-right') }}</button>{% endmacro %}
+{# Long lists of names: the first 20, then how many more, opened with a click. Volk.few does the same in scripts. #}
+{% macro few(items, what='') %}{% set cut = 20 if items|length > 24 else items|length %}{% for i in items[:cut] %}{{ caller(i) }}{% endfor %}{% if items|length > cut %}<details class="more few"><summary>and {{ items|length - cut }} more{{ ' ' ~ what if what }}</summary><div>{% for i in items[cut:] %}{{ caller(i) }}{% endfor %}</div></details>{% endif %}{% endmacro %}
+
+{# One example for Methodology and New hunt, in the accepted format. #}
+{% macro hypothesis_example() %}<p class="example-quote">“An adversary is running encoded PowerShell (T1059.001) on finance workstations, observable in process logs from the last 7 days. The hypothesis is disproved if every command matches an approved admin script.”</p>{% endmacro %}

@@ -1,0 +1,13 @@
+{
+  "id": "HB-006",
+  "name": "IR: web server compromise",
+  "kind": "incident",
+  "scenario": "web_shell",
+  "title": "Incident: suspicious shell activity on WEB-PROD-03",
+  "alert_source": "Linux EDR alert: php-fpm spawned /bin/sh -c curl | bash on WEB-PROD-03.",
+  "description": "User reports profile upload failures after a suspicious POST to /uploads/avatar.php.",
+  "severity": "critical",
+  "expected_techniques": ["T1505.003", "T1059.004", "T1105"],
+  "expected_outcome": "escalated",
+  "expected_customer_notice_terms": ["WEB-PROD-03", "Incident Response"]
+}

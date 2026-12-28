@@ -1,0 +1,251 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Skills{% endblock %}
+{% block content %}
+<section class="page-head"><div><h1>Skills</h1><p class="lede" id="lede">Search advice for the AI, by technique.</p></div></section>
+<div class="alert alert-danger" id="loadError" hidden></div>
+{% if may.skills %}<div class="alert alert-danger" id="problems" hidden></div>{% endif %}
+<div class="tree-layout" id="layout" hidden>
+  <nav class="card tree" aria-label="Skills">
+    <div class="tree-tools">
+      {% if may.skills %}<button class="btn btn-block add-skill" type="button">{{ icon("plus") }} Add skill</button>{% endif %}
+      <form class="filters" id="filters" role="search">
+        <label class="field-inline search-field"><span class="sr-only">Search skills</span>{{ icon("search") }}<input type="search" name="q" placeholder="Name, technique or log" autocomplete="off"></label>
+        <select name="show" aria-label="Show"><option value="">All skills</option><option value="on">Switched on</option><option value="off">Switched off</option><option value="new">New version offered</option><option value="changed">Changed by your team</option></select>
+      </form>
+    </div>
+    <div id="tree"></div>
+    <p class="sr-only" id="hits" role="status"></p>
+  </nav>
+  <section class="card tree-main is-live" id="skills" aria-label="Skill"></section>
+</div>
+<div class="card empty" id="nothing" hidden><span class="empty-mark">{{ icon("skill") }}</span><h2>No skill yet</h2><p class="muted">Tell the AI how your team searches for a technique.</p>{% if may.skills %}<button class="btn btn-primary add-skill" type="button">Add a skill</button>{% endif %}</div>
+
+{% if may.skills %}
+<dialog id="skillDialog" class="modal drawer modal-wide" aria-labelledby="skillTitle">
+  <div class="modal-head"><h2 id="skillTitle">Add skill</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="skillForm" class="stack">
+      <input type="hidden" name="id">
+      <label class="field"><span>Name <em>*</em></span><input name="name" required maxlength="120" placeholder="Encoded PowerShell on servers"></label>
+      <label class="field"><span>Techniques <em>*</em></span><input name="technique_ids" required placeholder="T1059.001, T1027" autocomplete="off"><small>MITRE ATT&amp;CK numbers, separated by commas. T1059 also covers its parts, such as T1059.001.</small></label>
+      <label class="field"><span>What should the AI search for? <em>*</em></span><textarea name="guidance" rows="9" required minlength="10" placeholder="Search process starts of powershell.exe with an encoded command line. Compare them with the software deployment accounts."></textarea><small>The AI provider receives this text. Do not enter passwords or keys. <span id="count"></span></small></label>
+      <label class="field"><span>Description</span><input name="description" maxlength="500"><small>For your team. The AI does not get it.</small></label>
+      <fieldset class="pick-list"><legend>Only for these data sources</legend><small>Leave all empty to use the skill with every source.</small><div>{% for key, meta in CONNECTOR_KINDS.items() %}<div class="pick"><label class="check-line"><input type="checkbox" name="sources" value="{{ key }}"><span>{{ meta.label }}</span></label></div>{% endfor %}</div></fieldset>
+      <label class="field"><span>Known test</span><textarea name="known_test" rows="2" maxlength="1000"></textarea><small>A harmless test your team runs, which these searches should find. Never sent to the AI. Volk refuses guidance that contains this text, but it can't recognise a reworded test.</small></label>
+      <label class="check-line"><input type="checkbox" name="enabled"> <span>Use in new AI runs</span></label>
+      <div class="alert alert-danger" id="skillError" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+    </form>
+  </div>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script id="connectorKinds" type="application/json">{{ CONNECTOR_KINDS|tojson }}</script>
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, $ = (id) => document.getElementById(id), ADMIN = {{ may.skills|tojson }}, form = $('skillForm');
+  const kinds = JSON.parse($('connectorKinds').textContent), warned = {}, main = $('skills'), tree = $('tree'), f = $('filters');
+  const at = (t) => esc(V.utc(t).slice(0, 16)) + ' UTC', href = (x) => (x.case_kind === 'incident' ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id), src = (s) => s.sources.length ? s.sources.map(k => esc((kinds[k] || {}).label || k)).join(', ') : 'Every source', tech = (s) => s.technique_ids.map(t => '<span class="tech-tag">' + esc(t) + '</span>').join('');
+  const LABEL = { identity: 'Identity', endpoint: 'Endpoint', cloud: 'Cloud', containers: 'Containers', email: 'Email', network: 'Network', team: 'Your team', other: 'Other' };
+  const groupOf = (s) => s.origin === 'volk' ? s.area || 'other' : 'team', title = (a) => LABEL[a] || V.words(a), who = (n) => n === 'volk' ? 'Volk' : esc(n);
+  // "… investigation" says nothing in a list of investigations. The stored name stays as it is.
+  const short = (s) => s.short_name || (s.origin === 'volk' ? s.name.replace(/\s+investigation$/i, '') : s.name);
+  const count = (n, one, many) => n + ' ' + (n === 1 ? one : many || one + 's'), url = new URLSearchParams(location.search);
+  let skills = [], limit = 4000, order = [], perRun = 0, chosen = url.get('open') || '', detail = null, fresh = false, opened = null;
+  try { opened = JSON.parse(localStorage.getItem('volk_skill_folders')); } catch (e) { /* nothing stored */ }
+  if (!Array.isArray(opened)) opened = null;
+  f.elements.q.value = url.get('q') || ''; f.elements.show.value = url.get('show') || ''; if (f.elements.show.selectedIndex === -1) f.elements.show.value = '';
+  if (url.get('area')) opened = [...(opened || []), url.get('area')];
+  const fits = (s) => ({ on: s.enabled, off: !s.enabled, new: s.new_version, changed: s.changed_by_team }[f.elements.show.value] ?? true) &&
+    f.elements.q.value.trim().toLowerCase().split(/\s+/).every(w => (s.name + ' ' + s.technique_ids.join(' ') + ' ' + (s.old_technique_ids || []).join(' ') + ' ' + s.description + ' ' + (s.needs || '') + ' ' + title(groupOf(s))).toLowerCase().includes(w));
+  const address = (push) => { const p = new URLSearchParams(); if (chosen) p.set('open', chosen); ['q', 'show'].forEach(k => { const v = f.elements[k].value.trim(); if (v) p.set(k, v); }); history[push ? 'pushState' : 'replaceState'](null, '', location.pathname + (p.size ? '?' + p : '')); };
+
+  // One step for a whole folder. The page names the skills it showed, so nothing is switched unseen.
+  const bulk = (list, where, found) => {
+    const off = list.filter(s => !s.enabled), on = list.length - off.length, b = (ids, to, text) => '<button type="button" class="btn btn-xs" data-bulk="' + esc(ids.map(s => s.id).join(' ')) + '" data-to="' + to + '">' + text + '<span class="sr-only"> in ' + esc(where) + '</span></button>';
+    const many = (n) => n === list.length ? (found ? 'these ' : 'all ') + n : 'the other ' + n;
+    return (off.length ? b(off, 1, 'Switch on ' + many(off.length)) : '') + (on ? b(list.filter(s => s.enabled), 0, off.length ? 'Switch off ' + on : 'Switch off ' + many(on)) : '');
+  };
+  // ------------------------------------------------------------------ tree
+  function drawTree() {
+    const narrowed = f.elements.q.value.trim() || f.elements.show.value, hits = skills.filter(fits), groups = ['team', ...order, 'other'].filter(a => skills.some(s => groupOf(s) === a));
+    if (!opened) opened = skills.length < 13 ? groups.slice() : [];
+    tree.innerHTML = groups.map(a => {
+      const list = hits.filter(s => groupOf(s) === a), on = list.filter(s => s.enabled).length, show = narrowed || opened.includes(a);
+      return narrowed && !list.length ? '' : '<div class="tree-group"><button type="button" class="tree-line tree-folder" data-folder="' + esc(a) + '" aria-expanded="' + !!show + '" aria-controls="tg-' + esc(a) + '">' + V.icon('chevron-down') + V.icon('folder') + '<span class="tree-name">' + esc(title(a)) + '</span><span class="tree-count">' + (on ? on + ' of ' + list.length + ' on' : list.length) + '</span></button>' +
+        '<ul id="tg-' + esc(a) + '"' + (show ? '' : ' hidden') + '>' + (ADMIN && list.length > 1 ? '<li class="tree-bulk">' + bulk(list, title(a), !!narrowed) + '</li>' : '') + list.map(s => '<li><button type="button" class="tree-line" data-skill="' + esc(s.id) + '"' + (s.id === chosen ? ' aria-current="true"' : '') + '><span class="tree-name">' + esc(short(s)) + '</span>' + (s.new_version ? '<span class="tree-new">New version</span>' : '') + (s.enabled ? '<span class="tree-on">On</span>' : '<span class="sr-only">, off</span>') + '</button></li>').join('') + '</ul></div>';
+    }).join('') || '<div class="tree-none"><p>No matching skills.</p><button class="btn btn-sm" type="button" id="clearBtn">Clear search</button></div>';
+    $('hits').textContent = narrowed ? count(hits.length, 'skill') + ' found' : '';
+  }
+  tree.addEventListener('click', (e) => {
+    if (e.target.id === 'clearBtn') { f.elements.q.value = ''; f.elements.show.value = ''; address(); drawTree(); f.elements.q.focus(); return; }
+    const b = e.target.closest('.tree-line'); if (!b) return;
+    if (b.dataset.skill) { select(b.dataset.skill, true); return; }
+    const open = b.getAttribute('aria-expanded') !== 'true', a = b.dataset.folder;
+    b.setAttribute('aria-expanded', String(open)); $('tg-' + a).hidden = !open;
+    if (f.elements.q.value.trim() || f.elements.show.value) return;  // folders opened by a search are not remembered
+    opened = opened.filter(x => x !== a); if (open) opened.push(a);
+    try { localStorage.setItem('volk_skill_folders', JSON.stringify(opened)); } catch (ex) { /* private mode */ }
+  });
+  tree.addEventListener('keydown', (e) => {
+    const b = e.target.closest('.tree-line'); if (!b || e.ctrlKey || e.altKey || e.metaKey) return;
+    const all = Array.from(tree.querySelectorAll('.tree-line')).filter(x => x.offsetParent), i = all.indexOf(b), open = b.getAttribute('aria-expanded');
+    let to = { ArrowDown: all[i + 1], ArrowUp: all[i - 1], Home: all[0], End: all[all.length - 1] }[e.key];
+    if (e.key === 'ArrowRight' && open === 'false' || e.key === 'ArrowLeft' && open === 'true') b.click();
+    else if (e.key === 'ArrowRight' && open === 'true') to = all[i + 1];
+    else if (e.key === 'ArrowLeft' && !open) to = b.closest('.tree-group').querySelector('.tree-folder');
+    else if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault(); if (to) to.focus();
+  });
+  f.addEventListener('input', () => { address(); drawTree(); }); f.addEventListener('submit', (e) => e.preventDefault());
+
+  // -------------------------------------------------------------- overview
+  function drawOverview() {
+    const on = skills.filter(s => s.enabled), used = skills.filter(s => s.runs), link = (s, note) => '<li><button type="button" class="link-btn" data-go="' + esc(s.id) + '">' + esc(short(s)) + '</button><span class="muted">' + note + '</span></li>';
+    const list = (head, rows) => rows.length ? '<section><h3>' + head + '</h3><ul>' + rows.join('') + '</ul></section>' : '';
+    main.innerHTML = '<h2>Overview</h2><p>A skill tells the AI what to search for a technique. Volk picks at most ' + perRun + ' per run, by the technique of the case. It cannot change how a result is judged.' + (ADMIN ? '' : ' Only an account with the role admin can change skills.') + '</p>' +
+      '<dl class="tree-facts"><div><dt>Switched on</dt><dd>' + on.length + ' of ' + skills.length + '</dd></div><div><dt>Used in runs so far</dt><dd>' + used.length + '</dd></div><div><dt>On, but never used</dt><dd>' + on.filter(s => !s.runs).length + '</dd></div></dl>' +
+      (on.length ? '' : '<div class="callout callout-quiet"><strong>No skill is switched on.</strong> Open a folder and switch on the skills whose logs you have. "Needs" names the logs.' + (ADMIN ? '<div class="tree-all">' + bulk(skills, 'all folders') + '</div>' : '') + '</div>') +
+      '<div class="tree-lists">' + list('New version offered', skills.filter(s => s.new_version).map(s => link(s, ''))) +
+      list('Used last', used.slice().sort((a, b) => a.last_used < b.last_used ? 1 : -1).slice(0, 5).map(s => link(s, at(s.last_used)))) +
+      list('Used most', used.slice().sort((a, b) => b.runs - a.runs).slice(0, 5).map(s => link(s, count(s.runs, 'run')))) +
+      list('On, but never used', on.filter(s => !s.runs).slice(0, 8).map(s => link(s, esc(s.technique_ids.join(', '))))) + '</div>' + (used.length ? '' : '<p class="muted">No run has used a skill yet.</p>') + (ADMIN && on.length ? '<div class="tree-all">' + bulk(skills, 'all folders') + '</div>' : '');
+  }
+
+  // ------------------------------------------------------------- one skill
+  // Numbered steps become a list. Anything else stays exactly as it was written.
+  function steps(text) {
+    const out = []; let list = false;
+    String(text || '').split(/\n\s*\n|\n(?=\d{1,2}\. )/).map(x => x.trim()).filter(Boolean).forEach(p => {
+      const m = p.match(/^(\d{1,2})\. (?:([^:.\n]{2,60}): )?([\s\S]*)$/);
+      if (!!m !== list) { out.push(m ? '<ol class="steps">' : '</ol>'); list = !!m; }
+      if (m) { out.push('<li value="' + (+m[1]) + '">' + (m[2] ? '<strong>' + esc(m[2]) + '</strong> ' : '') + esc(m[3]) + '</li>'); return; }
+      const h = p.match(/^(Question|For the analyst): ([\s\S]*)$/);
+      out.push('<p>' + (h ? '<strong>' + h[1] + ':</strong> ' + esc(h[2]) : esc(p)) + '</p>');
+    });
+    return out.join('') + (list ? '</ol>' : '');
+  }
+  const pre = (label, t) => '<pre class="code-block" tabindex="0" aria-label="' + label + '">' + esc(t) + '</pre>';
+  function drawSkill() {
+    const r = detail, s = skills.find(x => x.id === chosen) || r.skill, id = esc(s.id), gone = s.deleted, old = r.versions.slice(1), was = main.dataset.of === s.id && Array.from(main.querySelectorAll('details[open]')).map(d => d.dataset.part);
+    main.innerHTML = '<button type="button" class="btn btn-sm tree-back" id="backBtn">' + V.icon('arrow-left') + ' All skills</button>' +
+      '<div class="tree-head"><div><h2 id="skillName" tabindex="-1">' + esc(s.name) + '</h2><p class="muted">' + (s.origin === 'volk' ? 'Comes with Volk' + (s.changed_by_team ? ', <strong>changed by your team</strong>' : '') : 'Your team') + '</p></div>' +
+      (gone ? '' : ADMIN ? '<div class="tree-act"><label class="switch-line"><input type="checkbox" role="switch" class="switch" id="toggle"' + (s.enabled ? ' checked' : '') + '><span>' + (s.enabled ? 'On' : 'Off') + '<span class="sr-only">, ' + esc(s.name) + '</span></span></label><button class="btn btn-sm" type="button" data-edit="' + id + '">Edit</button></div>' : '<span class="badge">' + (s.enabled ? 'On' : 'Off') + '</span>') + '</div>' +
+      (gone ? '<div class="alert alert-warning">This skill was deleted. It stays readable because runs refer to it.</div>' : '') +
+      (s.new_version ? '<div class="fix quiet"><p>Volk offers a new version of this text.</p><button class="btn btn-sm" type="button" data-compare="' + id + '">Compare versions</button></div>' : '') +
+      (warned[s.id] || []).map(w => '<div class="fix quiet"><p>' + esc(w) + '</p><button class="btn btn-sm" type="button" data-edit="' + id + '">Edit</button></div>').join('') +
+      (s.description ? '<p>' + esc(s.description) + '</p>' : '') +
+      '<dl class="tree-kv">' + (s.needs ? '<div><dt>Needs</dt><dd>' + esc(s.needs) + '</dd></div>' : '') + '<div><dt>Techniques</dt><dd>' + tech(s) + '</dd></div><div><dt>Data sources</dt><dd>' + src(s) + '</dd></div></dl>' +
+      '<h3>What the AI is told</h3><div class="guidance">' + steps(s.guidance) + '</div>' +
+      '<details class="more" data-part="runs"><summary>Runs that used it (' + (r.runs.length > 99 ? 'last 100' : r.runs.length) + ')</summary>' + (r.runs.length ? '<ul class="clean-list">' + r.runs.map(x => '<li><a href="' + href(x) + '#panel-runs">' + esc(x.case_id) + '</a> ' + esc(x.case_title) + '<br><small class="muted">Version ' + x.version + ', ' + at(x.at) + ', ' + esc(V.words(x.run_outcome)) + '</small></li>').join('') + '</ul>' : '<p class="muted">Not used in a run yet.</p>') + '</details>' +
+      '<details class="more" data-part="versions"><summary>Versions (' + r.versions.length + ')</summary><p>Version ' + r.versions[0].version + ' in use, ' + at(r.versions[0].at) + ' by ' + who(r.versions[0].by) + '.</p>' + old.map(v => '<details class="more" data-part="v' + v.version + '"><summary>Version ' + v.version + ', ' + at(v.at) + ' by ' + who(v.by) + '</summary><p><strong>' + esc(v.name) + '</strong> ' + tech(v) + '</p>' + pre('Guidance, version ' + v.version, v.guidance) + (v.known_test ? '<h4>Known test, not sent to the AI</h4>' + pre('Known test, version ' + v.version, v.known_test) : '') + '</details>').join('') + '</details>' +
+      '<details class="more" data-part="test"><summary>Known test' + (s.known_test ? '' : ' (none)') + '</summary>' + (s.known_test ? '<p>' + esc(s.known_test) + '</p>' : '') + '<p class="muted small">A harmless test that these searches should find. Never sent to the AI.</p></details>' +
+      (ADMIN && !gone ? '<div class="tree-foot"><button class="btn btn-sm btn-ghost-danger" type="button" data-delete="' + id + '">Delete skill</button></div>' : '');
+    main.dataset.of = s.id; if (was) was.forEach(k => { const d = main.querySelector('details[data-part="' + k + '"]'); if (d) d.open = true; });
+  }
+  let asked = 0;
+  async function select(id, push) {
+    const me = ++asked, small = matchMedia('(max-width: 900px)').matches, from = chosen;
+    if (id && (id !== chosen || !detail || fresh)) {
+      try { const r = await V.api('/api/skills/' + encodeURIComponent(id)); if (me !== asked) return; detail = r; fresh = false; } catch (e) { V.toast(e.message, 'err'); if (me === asked && !detail) { chosen = ''; address(); show(); } return; }
+    }
+    chosen = id; if (!id) detail = null;
+    if (push && id !== from) address(true);
+    const s = skills.find(x => x.id === id); if (s && push !== true && !opened.includes(groupOf(s))) opened.push(groupOf(s));
+    const had = tree.contains(document.activeElement) && document.activeElement.dataset.skill;
+    show();
+    if (small) { if (push) { window.scrollTo(0, 0); const el = id ? $('skillName') : tree.querySelector('[data-skill="' + CSS.escape(from) + '"]'); if (el) { el.focus({ preventScroll: !!id }); } } }
+    else if (had) { const el = tree.querySelector('[data-skill="' + CSS.escape(had) + '"]'); if (el) el.focus({ preventScroll: true }); }
+  }
+  function show() {
+    drawTree(); $('layout').classList.toggle('has-choice', !!chosen);
+    if (chosen && detail) drawSkill(); else { delete main.dataset.of; drawOverview(); }
+  }
+  async function load() {
+    let r;
+    try { r = await V.api('/api/skills'); }
+    catch (e) { $('loadError').textContent = 'Could not load the skills. ' + e.message; $('loadError').hidden = false; return; }
+    $('loadError').hidden = true; skills = r.skills.sort((a, b) => short(a).localeCompare(short(b))); limit = r.limits.guidance; perRun = r.limits.per_run; order = r.areas || [];
+    const bad = r.problems || [];
+    if ($('problems')) { $('problems').hidden = !bad.length; $('problems').innerHTML = '<strong>' + (bad.length === 1 ? 'One default skill was not loaded.' : bad.length + ' default skills were not loaded.') + '</strong> The others work.<ul>' + bad.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>'; }
+    $('lede').textContent = skills.length ? skills.filter(s => s.enabled).length + ' of ' + skills.length + ' switched on for new AI runs.' : 'Search advice for the AI, by technique.';
+    const any = skills.length || chosen; $('layout').hidden = !any; $('nothing').hidden = !!any;
+    if (any) show();
+  }
+  // Sentences that the other text does not have are marked, so nobody has to search for the difference.
+  const cut = (t) => String(t || '').split(/(?<=[.!?:;。！？])(?=\s|[^\x00-\x7f])|(?<=\n)/), marked = (t, other) => { const have = new Set(cut(other).map(x => x.trim())); return cut(t).map(x => x.trim() && !have.has(x.trim()) ? '<mark>' + esc(x) + '</mark>' : esc(x)).join(''); };
+  async function compare(id) {
+    let r;
+    try { r = await V.api('/api/skills/' + encodeURIComponent(id)); } catch (e) { V.toast(e.message, 'err'); return; }
+    const a = r.skill, b = r.offer; if (!b) { V.toast('There is no new version any more.', 'ok'); V.closeDialog('appModal'); load(); return; }
+    const FIELDS = [['name', 'Name'], ['technique_ids', 'Techniques'], ['sources', 'Data sources'], ['guidance', 'What the AI is told'], ['description', 'Description'], ['known_test', 'Known test, not sent to the AI']];
+    const val = (x, k) => k === 'sources' ? (x.sources.length ? x.sources.map(s => (kinds[s] || {}).label || s).join(', ') : 'Every source') : k === 'technique_ids' ? x[k].join(', ') : x[k] || '';
+    const diff = FIELDS.filter(([k]) => k === 'guidance' || val(a, k) !== val(b, k)), side = (x, y, head) => '<section><h3>' + head + '</h3>' + diff.map(([k, l]) => '<h4>' + l + '</h4><div class="version-text" tabindex="0" role="group" aria-label="' + head + ', ' + l + '">' + (marked(val(x, k), val(y, k)) || '<span class="muted">Empty</span>') + '</div>').join('') + '</section>';
+    const body = V.reader('New version of ' + a.name, '<p>Marked sentences are only in one of the two versions.' + (a.changed_by_team ? ' <strong>The new version replaces your team\'s changes.</strong>' : '') + ' Your present text stays readable under older versions.</p><div class="versions">' + side(a, b, 'In use now') + side(b, a, 'New from Volk') + '</div>' +
+      '<div class="alert alert-danger" id="decideError" hidden></div>' + (ADMIN ? '<div class="form-actions"><button class="btn" type="button" data-decide="keep">Keep the present text</button><button class="btn btn-primary" type="button" data-decide="accept">Use the new version</button></div><p class="muted small">If you keep the present text, Volk asks again only when there is another new version. ' + (a.enabled ? 'The skill stays switched on.' : 'The skill stays switched off.') + '</p>' : '<p class="muted small">Only an account with the role admin can decide.</p>'));
+    body.querySelectorAll('[data-decide]').forEach(btn => btn.addEventListener('click', async () => {
+      const all = body.querySelectorAll('[data-decide]'); all.forEach(x => { x.disabled = true; });
+      try {
+        await V.api('/api/skills/' + encodeURIComponent(id) + '/new-version', 'POST', { decision: btn.dataset.decide, hash: b.hash });
+        V.closeDialog('appModal'); V.toast(btn.dataset.decide === 'accept' ? 'The new version is in use.' : 'The present text stays.', 'ok'); fresh = true; load().then(() => select(chosen));
+      } catch (e) { $('decideError').textContent = e.message; $('decideError').hidden = false; all.forEach(x => { x.disabled = false; }); }
+    }));
+  }
+  if (ADMIN) {
+    const count = () => { const n = form.elements.guidance.value.trim().length; $('count').textContent = n.toLocaleString('en') + ' of ' + limit.toLocaleString('en') + ' characters.'; $('count').className = n > limit ? 'text-danger' : ''; };
+    const edit = (s) => {
+      const x = form.elements; form.reset(); form.querySelectorAll('.field-error').forEach(e => e.remove()); form.querySelectorAll('[aria-invalid]').forEach(e => e.removeAttribute('aria-invalid')); $('skillError').hidden = true;
+      $('skillTitle').textContent = s ? 'Edit skill' : 'Add skill'; x.id.value = s ? s.id : ''; x.enabled.checked = s ? s.enabled : true;
+      if (s) { ['name', 'guidance', 'description', 'known_test'].forEach(k => { x[k].value = s[k]; }); x.technique_ids.value = s.technique_ids.join(', '); form.querySelectorAll('[name=sources]').forEach(b => { b.checked = s.sources.includes(b.value); }); }
+      count(); V.openDialog('skillDialog');
+    };
+    form.elements.guidance.addEventListener('input', count);
+    document.querySelectorAll('.add-skill').forEach(b => b.addEventListener('click', () => edit(null)));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); const fd = new FormData(form), id = fd.get('id'), btn = form.querySelector('[type=submit]'), err = $('skillError');
+      const body = { technique_ids: fd.get('technique_ids').split(/[,\s]+/).filter(Boolean), sources: fd.getAll('sources'), enabled: fd.get('enabled') === 'on' };
+      ['name', 'guidance', 'description', 'known_test'].forEach(k => { body[k] = fd.get(k); });
+      btn.disabled = true; err.hidden = true;
+      try {
+        const r = await V.api('/api/skills' + (id ? '/' + encodeURIComponent(id) : ''), id ? 'PATCH' : 'POST', body);
+        warned[r.skill.id] = r.warnings || []; V.closeDialog('skillDialog'); fresh = true; V.toast(warned[r.skill.id].length ? 'Skill saved. There is a note on the page.' : 'Skill saved.', 'ok'); await load(); select(r.skill.id, true);
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+      btn.disabled = false;
+    });
+    main.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-edit], [data-delete]'); if (!b) return;
+      const s = skills.find(x => x.id === (b.dataset.edit || b.dataset.delete));
+      if (b.dataset.edit) { edit(s); return; }
+      if (!await V.confirm('Delete skill?', 'New runs no longer use "' + s.name + '". Runs that used it still show its text.' + (s.origin === 'volk' ? ' It came with Volk and does not come back with an update. To pause it, switch it off instead.' : ''), 'Delete', true)) return;
+      try { await V.api('/api/skills/' + encodeURIComponent(s.id), 'DELETE'); V.toast('Skill deleted.', 'ok'); } catch (ex) { V.toast(ex.message, 'err'); return; }
+      chosen = ''; detail = null; address(); await load();
+    });
+    $('layout').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-bulk]'); if (!b) return;
+      const ids = b.dataset.bulk.split(' '), to = b.dataset.to === '1', folder = (b.closest('.tree-group') || main).querySelector('[data-folder]');
+      if (!to && !await V.confirm('Switch off ' + count(ids.length, 'skill') + '?', 'New AI runs no longer use them. Their text stays, and you can switch them on again.', 'Switch off')) return;
+      b.disabled = true;
+      try { const r = await V.api('/api/skills/enabled', 'POST', { ids, enabled: to }); V.toast(count(r.changed, 'skill') + (to ? ' switched on.' : ' switched off.'), 'ok'); } catch (ex) { V.toast(ex.message, 'err'); }
+      fresh = true; await load(); if (chosen) await select(chosen);
+      const again = folder ? tree.querySelector('[data-folder="' + folder.dataset.folder + '"]') : main.querySelector('[data-bulk]'); if (again) again.focus({ preventScroll: true });
+    });
+    main.addEventListener('change', async (e) => {
+      const b = e.target; if (b.id !== 'toggle') return;
+      b.disabled = true;
+      try { await V.api('/api/skills/' + encodeURIComponent(chosen), 'PATCH', { enabled: b.checked }); V.toast(b.checked ? 'Skill switched on.' : 'Skill switched off.', 'ok'); } catch (ex) { V.toast(ex.message, 'err'); }
+      fresh = true; await load(); await select(chosen); if ($('toggle')) $('toggle').focus({ preventScroll: true });
+    });
+  }
+  main.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-compare], [data-go], #backBtn'); if (!b) return;
+    if (b.dataset.compare) compare(b.dataset.compare); else select(b.dataset.go || '', true);
+  });
+  window.addEventListener('popstate', () => { const p = new URLSearchParams(location.search); f.elements.q.value = p.get('q') || ''; f.elements.show.value = p.get('show') || ''; select(p.get('open') || ''); });
+  document.addEventListener('volk:reconnected', load);
+  const first = chosen; chosen = '';
+  load().then(() => { if (first) select(first); });
+})();
+</script>
+{% endblock %}

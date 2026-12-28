@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Notifications{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Notifications</h1>
+    <p class="lede">Case events sent to chat or another system.</p>
+  </div>
+  {% if may.notifications %}<div class="head-actions" id="headAdd" hidden><button class="btn btn-primary add-channel" type="button">{{ icon("plus") }} Add channel</button></div>{% endif %}
+</section>
+
+<section class="card" aria-labelledby="allTitle">
+  <div class="card-head">
+    <div><h2 id="allTitle">All notifications</h2><p class="card-state" id="allState">Loading…</p></div>
+    {% if may_configure %}<label class="switch-line"><input type="checkbox" role="switch" class="switch" id="allSwitch" disabled><span id="allWord">Off</span><span class="sr-only">, all notifications</span></label>{% endif %}
+  </div>
+  <p class="muted small">A message holds the event, the case number and title, severity, outcome, a link and the reason if an AI run failed. It holds no evidence, queries or finding details.</p>
+  <div id="linkNote"></div>
+  {% if may_configure %}<form class="list-tools" id="baseForm"><label class="field-inline"><span>Address of Volk for links</span><input type="url" name="base" maxlength="300" placeholder="https://volk.example.com"></label><button class="btn btn-sm" type="submit">Save</button></form>{% endif %}
+  <div class="alert alert-danger" id="allError" hidden></div>
+</section>
+
+<div class="card-grid is-live" id="channels"></div>
+<div class="card empty" id="nothing" hidden><span class="empty-mark">{{ icon("info") }}</span><h2>No channel connected</h2><p class="muted">Connect a chat or ticket system by webhook.</p>{% if may.notifications %}<button class="btn btn-primary add-channel" type="button">Add a channel</button>{% endif %}</div>
+
+<section class="card mt-20" id="sentCard" hidden>
+  <div class="card-head"><h2>Recent messages</h2><span class="fresh" id="fresh"></span></div>
+  <div class="table-wrap"><table class="data-table compact stack-table"><thead><tr><th>Time (UTC)</th><th>Event</th><th>Case</th><th>Channel</th><th>Result</th><th></th></tr></thead><tbody id="sent"></tbody></table></div>
+</section>
+
+<dialog id="channelDialog" class="modal drawer" aria-labelledby="channelTitle">
+  <div class="modal-head"><h2 id="channelTitle">Add channel</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="channelForm" class="stack">
+      <input type="hidden" name="id">
+      <label class="field"><span>Name <em>*</em></span><input name="name" required maxlength="120" placeholder="SOC chat"></label>
+      <label class="field"><span>Webhook address <em>*</em></span><input name="url" type="url" required maxlength="1000" placeholder="https://chat.example.com/hooks/…"><small>Anyone who knows this address can post to the channel.</small></label>
+      <label class="field"><span>Signing secret</span><input name="secret" type="password" autocomplete="new-password"><small id="secretHint"></small></label>
+      <fieldset class="pick-list"><legend>Send a message when <em>*</em></legend><div id="eventBoxes"></div></fieldset>
+      <div class="alert alert-danger" id="channelError" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, $ = (id) => document.getElementById(id), ADMIN = {{ may_configure|tojson }}, MAY = {{ may.notifications|tojson }}, form = $('channelForm');
+  const EVENT = { 'case.escalated': 'A hunt becomes an incident', 'case.closed': 'A case is closed', 'case.reopened': 'A case is reopened', 'detection.approved': 'A detection is approved', 'run.failed': 'An AI run fails', test: 'Test message' };
+  const word = (e) => EVENT[e] || V.words(e), at = (t) => esc(V.utc(t).slice(0, 16));
+  let channels = [], events = [], on = false;
+  function card(c, sent) {
+    const last = sent.find(d => d.channel_id === c.id), all = !c.events.length || c.events.includes('*'), bad = last && last.status === 'failed';
+    return '<article class="card" aria-labelledby="ch' + c.id + '"><div class="card-head"><div><h2 id="ch' + c.id + '">' + esc(c.name) + '</h2></div><div class="badges"><span class="status-pill ' + (last ? (bad ? 'error' : 'connected') : 'unverified') + '">' + (last ? (bad ? 'Last message failed' : 'Last message delivered') : 'Nothing sent yet') + '</span>' +
+      (MAY ? '<label class="switch-line"><input type="checkbox" role="switch" class="switch" data-toggle="' + c.id + '"' + (c.enabled ? ' checked' : '') + '><span>' + (c.enabled ? 'On' : 'Off') + '<span class="sr-only">, ' + esc(c.name) + '</span></span></label>' : '<span class="badge">' + (c.enabled ? 'On' : 'Off') + '</span>') + '</div></div>' +
+      '<p class="card-state">' + (!c.enabled ? '<strong>Switched off, so it gets no messages.</strong> ' : !on ? '<strong>Gets only test messages while all notifications are off.</strong> ' : '') + (last ? at(last.created_at) + ' UTC.' : '') + '</p>' +
+      (bad ? '<div class="fix"><p>' + esc(last.error || 'The other system did not accept the message.') + '</p>' + (MAY ? '<button class="btn btn-sm" type="button" data-retry="' + esc(last.id) + '">Send again</button><button class="btn btn-sm" type="button" data-edit="' + c.id + '">Check settings</button>' : '') + '</div>' : '') +
+      '<div class="kv-list"><div><span>Address</span><code>' + esc(c.url) + '</code></div><div><span>Sent when</span><span>' + (all ? 'Any of these events happens: ' + events.map(e => esc(word(e))).join(', ') : c.events.map(e => esc(word(e))).join(', ')) + '</span></div><div><span>Signed</span><span>' + (c.has_secret ? 'Yes' : 'No') + '</span></div></div>' +
+      (MAY ? '<div class="card-actions"><button class="btn btn-sm' + (last && !bad ? '' : ' btn-primary') + '" type="button" data-test="' + c.id + '">Send test message</button><button class="btn btn-sm" type="button" data-edit="' + c.id + '">Edit</button><button class="btn btn-sm btn-ghost-danger" type="button" data-delete="' + c.id + '">Delete</button></div>' : '') + '</article>';
+  }
+  async function load() {
+    let r, d, ev, st;
+    try { [r, d, ev, st] = await Promise.all(['/api/notify/channels', '/api/notify/deliveries?limit=50', '/api/notify/events', '/api/settings'].map(u => V.api(u))); }
+    catch (e) { $('allError').textContent = 'Could not load the notifications. ' + e.message; $('allError').hidden = false; return; }
+    $('allError').hidden = true; channels = r.channels; events = ev.events; on = r.enabled; V.fresh($('fresh'), r.generated_at);
+    const live = channels.filter(c => c.enabled).length;
+    $('allState').textContent = !on ? 'Off. Volk sends nothing except test messages.' : live ? 'On, ' + live + (live === 1 ? ' channel gets' : ' channels get') + ' messages.' : 'On, but no active channel gets messages.';
+    $('linkNote').innerHTML = st.public_base_url ? '' : '<p class="small"><strong>Links in messages do not open yet.</strong> ' + (ADMIN ? 'Enter the address under which your team opens Volk.' : 'An admin has to enter the address of Volk.') + '</p>';
+    if (ADMIN) { $('allSwitch').disabled = false; $('allSwitch').checked = on; $('allWord').textContent = on ? 'On' : 'Off'; if ($('baseForm').base !== document.activeElement) $('baseForm').base.value = st.public_base_url || ''; }
+    $('channels').innerHTML = channels.map(c => card(c, d.deliveries)).join(''); $('nothing').hidden = !!channels.length; if ($('headAdd')) $('headAdd').hidden = !channels.length;
+    const known = new Set(channels.map(c => c.id));
+    $('sentCard').hidden = !d.deliveries.length;
+    $('sent').innerHTML = d.deliveries.map(x => '<tr><td class="nowrap">' + at(x.created_at) + '</td><td data-l="Event">' + esc(word(x.event)) + '</td><td data-l="Case">' + (x.case_id ? '<a href="' + (x.case_id.startsWith('INC') ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id) + '">' + esc(x.case_id) + '</a>' : '<span class="muted">None</span>') + '</td><td data-l="Channel">' + esc(x.channel_name) + '</td><td data-l="Result">' + (x.status === 'delivered' ? 'Delivered' : '<strong class="text-danger">Failed</strong> ' + esc(x.error)) + (x.attempts > 1 ? ', ' + x.attempts + ' attempts' : '') + '</td><td>' + (MAY && x.status !== 'delivered' && known.has(x.channel_id) ? '<button class="btn btn-xs" type="button" data-retry="' + esc(x.id) + '">Send again</button>' : '') + '</td></tr>').join('');
+  }
+  async function act(b, path, method, body, done) {
+    if (b) b.disabled = true;
+    try { const r = await V.api(path, method, body); if (r.delivery && r.delivery.status !== 'delivered') V.toast('Not delivered. The reason is on the card.', 'err'); else V.toast(done, 'ok'); }
+    catch (e) { V.toast(e.message, 'err'); }
+    if (b) b.disabled = false;
+    await load();
+  }
+  if (ADMIN) {
+    $('allSwitch').addEventListener('change', (e) => act(e.target, '/api/settings', 'POST', { notify_enabled: e.target.checked }, e.target.checked ? 'Notifications are on.' : 'Notifications are off.'));
+    $('baseForm').addEventListener('submit', (e) => { e.preventDefault(); const v = e.target.base.value.trim(); document.activeElement.blur(); act(null, '/api/settings', 'POST', { public_base_url: v }, 'Address saved.'); });
+  }
+  if (MAY) {
+    const open = (c) => {
+      form.reset(); form.querySelectorAll('.field-error').forEach(x => x.remove()); form.querySelectorAll('[aria-invalid]').forEach(x => x.removeAttribute('aria-invalid')); $('channelError').hidden = true;
+      const all = !c || !c.events.length || c.events.includes('*');
+      $('eventBoxes').innerHTML = events.map(e => '<div class="pick"><label class="check-line"><input type="checkbox" name="events" value="' + esc(e) + '"' + (all || c.events.includes(e) ? ' checked' : '') + '><span>' + esc(word(e)) + '</span></label></div>').join('');
+      $('channelTitle').textContent = c ? 'Edit channel' : 'Add channel'; form.elements.id.value = c ? c.id : ''; if (c) { form.elements.name.value = c.name; form.elements.url.value = c.url; }
+      $('secretHint').textContent = 'Optional. The receiver can use it to check that a message came from Volk.' + (c && c.has_secret ? ' One is stored. Leave this empty to keep it.' : '');
+      V.openDialog('channelDialog');
+    };
+    document.querySelectorAll('.add-channel').forEach(b => b.addEventListener('click', () => open(null)));
+    document.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-test], [data-edit], [data-delete], [data-retry]'); if (!b) return;
+      const d = b.dataset, c = channels.find(x => String(x.id) === (d.edit || d.delete));
+      if (d.test) act(b, '/api/notify/channels/' + d.test + '/test', 'POST', {}, 'Test message delivered.');
+      else if (d.retry) act(b, '/api/notify/deliveries/' + encodeURIComponent(d.retry) + '/retry', 'POST', {}, 'Message delivered.');
+      else if (d.edit) open(c);
+      else if (await V.confirm('Delete channel?', '"' + c.name + '" gets no more messages, and its address and secret are removed.', 'Delete', true)) act(null, '/api/notify/channels/' + c.id, 'DELETE', undefined, 'Channel deleted.');
+    });
+    document.addEventListener('change', (e) => { const id = e.target.dataset.toggle; if (id) act(e.target, '/api/notify/channels/' + id, 'PATCH', { enabled: e.target.checked }, e.target.checked ? 'Channel switched on.' : 'Channel switched off.'); });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); const fd = new FormData(form), id = fd.get('id'), picked = fd.getAll('events'), btn = form.querySelector('[type=submit]'), err = $('channelError');
+      if (!picked.length) { V.fieldError(form.querySelector('[name=events]'), 'Choose at least one event.'); return; }
+      // An empty list means every event for the server.
+      const body = { name: fd.get('name'), url: fd.get('url'), events: picked.length === events.length ? ['*'] : picked }; if (fd.get('secret')) body.secret = fd.get('secret');
+      btn.disabled = true; err.hidden = true;
+      try { await V.api('/api/notify/channels' + (id ? '/' + id : ''), id ? 'PATCH' : 'POST', body); V.closeDialog('channelDialog'); V.toast('Channel saved.', 'ok'); await load(); } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+      btn.disabled = false;
+    });
+  }
+  document.addEventListener('volk:reconnected', load); load();
+  setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) load(); }, 30000);
+})();
+</script>
+{% endblock %}

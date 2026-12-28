@@ -1,0 +1,248 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, choice %}
+{% block title %}Threat Intelligence{% endblock %}
+{% block content %}
+{% set active = ti_providers|selectattr('enabled')|list %}
+{% set google = active|selectattr('kind', 'equalto', 'google_ti')|list %}{% set collection_options = collection_providers if collection_providers is defined else google %}
+<section class="page-head">
+  <div>
+    <h1>Threat intelligence</h1>
+    <p class="lede">{% if ti_providers %}{{ active|selectattr('status', 'equalto', 'connected')|list|length }} of {{ active|length }} active provider{{ '' if active|length == 1 else 's' }} passed the last connection test. {% endif %}Every lookup is logged.</p>
+  </div>
+  {% if may.sources and ti_providers %}<div class="head-actions"><button class="btn btn-primary add-ti" type="button">{{ icon("plus") }} Add provider</button></div>{% endif %}
+</section>
+
+{% if ti_providers and not may.sources %}<div class="callout callout-quiet">You can look up indicators. Only an account with the role admin can change the providers.</div>{% endif %}
+{% if not ti_providers %}
+<div class="card empty"><span class="empty-mark">{{ icon("globe") }}</span><h2>No Threat Intelligence provider connected</h2><p class="muted">Connect a provider for IOCs &amp; IOAs</p>{% if may.sources %}<button class="btn btn-primary add-ti" type="button">Add a provider</button>{% endif %}</div>
+{% endif %}
+<div class="card-grid">
+  {% for x in ti_providers %}
+  {% set no_secret = TI_KINDS.get(x.kind, {}).get('needs_key', true) and not x.has_api_key %}
+  <article class="card provider-card" aria-labelledby="ti{{ x.id }}">
+    <div class="card-head">
+      <div><h2 id="ti{{ x.id }}">{{ x.name }}</h2><div class="eyebrow">{{ TI_KINDS.get(x.kind, {}).get('label', x.kind) }}</div></div>
+      <div class="badges"><span class="status-pill {{ 'connected' if x.status == 'connected' else ('error' if x.status == 'error' else 'unverified') }}">{{ {'connected': 'Connected', 'error': 'Test failed'}.get(x.status, 'Not tested') }}</span>
+        {% if may.sources %}<label class="switch-line"><input type="checkbox" role="switch" class="switch source-switch" data-url="/api/ti-providers/{{ x.id }}"{% if x.enabled %} checked{% endif %}><span>{{ 'On' if x.enabled else 'Off' }}<span class="sr-only">, {{ x.name }}</span></span></label>{% else %}<span class="badge">{{ 'On' if x.enabled else 'Off' }}</span>{% endif %}</div>
+    </div>
+    <p class="card-state">{% if not x.enabled %}<strong>Switched off, so no lookup uses it.</strong> {% endif %}{% if x.last_checked_at %}{{ 'Failed' if x.status == 'error' else 'Tested' }} {{ x.last_checked_at[:16].replace('T', ' ') }} UTC.{% if x.updated_at and x.updated_at > x.last_checked_at %} Changed since then, so test it again.{% endif %}{% else %}Nobody has tested yet whether it answers.{% endif %}</p>
+    {% if no_secret %}<div class="fix"><p>The API key is missing, so this provider cannot answer.</p>{% if may.sources %}<button class="btn btn-sm edit-ti" data-id="{{ x.id }}" data-focus="api_key" type="button">Add key</button>{% endif %}</div>
+    {% elif x.last_error %}<div class="fix"><p>{{ x.last_error[:300] }}</p>{% if may.sources %}<button class="btn btn-sm edit-ti" data-id="{{ x.id }}" type="button">Check settings</button>{% endif %}</div>{% endif %}
+    {% if x.has_api_key or x.has_basic_auth or x.has_headers or (x.kind == 'custom_http' and (x.config.base_url or x.config.lookup_url)) %}<div class="kv-list">
+      {% if x.kind == 'custom_http' and (x.config.lookup_url or x.config.base_url) %}<div><span>Address</span><code>{{ x.config.lookup_url or (x.config.base_url ~ (x.config.lookup_path or '')) }}</code></div>{% endif %}
+      {% if x.has_api_key %}<div><span>API key</span><code>{{ x.api_key_masked }}</code></div>{% endif %}
+      {% if x.kind == 'custom_http' and x.has_basic_auth %}<div><span>Basic auth</span><span>Stored encrypted</span></div>{% endif %}
+      {% if x.has_headers %}<div><span>Extra headers</span><span>Stored encrypted</span></div>{% endif %}
+    </div>{% endif %}
+    {% if may.sources %}<div class="card-actions">
+      <button class="btn btn-sm{{ ' btn-primary' if x.status != 'connected' and not no_secret }} test-ti" data-id="{{ x.id }}" type="button">{{ 'Test again' if x.last_checked_at else 'Test connection' }}</button>
+      <button class="btn btn-sm edit-ti" data-id="{{ x.id }}" type="button">Edit</button>
+      <button class="btn btn-sm btn-ghost-danger delete-ti" data-id="{{ x.id }}" data-name="{{ x.name }}" type="button">Delete</button>
+    </div>{% endif %}
+  </article>
+  {% endfor %}
+</div>
+
+<div class="two-col mt-20">
+  <section class="card">
+    <h2>Look up an indicator</h2>
+    <form id="lookupForm" class="stack-sm">
+      <label class="field"><span>Provider</span><select name="provider_id">{% for p in ti_providers if p.enabled %}<option value="{{ p.id }}">{{ p.name }}{{ {'connected': '', 'error': ' (last test failed)'}.get(p.status, ' (not tested)') }}</option>{% endfor %}</select></label>
+      <label class="field"><span>Indicator</span><input name="indicator" placeholder="IP, domain, URL, MD5/SHA1/SHA256" required></label>
+      <button class="btn btn-block" type="submit"{% if not active %} disabled{% endif %}>Look up</button>
+      {% if not active %}<p class="muted small">Needs an active provider.</p>{% endif %}
+    </form>
+    <div id="lookupResult" class="lookup-result" hidden></div>
+  </section>
+
+  <section class="card">
+    <h2>Search actors, reports &amp; malware families</h2>
+    <form id="collectionForm" class="stack-sm">
+      <label class="field"><span>Provider</span><select name="provider_id">{% for p in collection_options %}<option value="{{ p.id }}">{{ p.name }}</option>{% else %}<option value="">None available</option>{% endfor %}</select></label>
+      <label class="field"><span>Query</span><input name="query" placeholder="e.g. APT29, ransomware, CVE-2026-…" required></label>
+      <button class="btn btn-block" type="submit"{% if not collection_options %} disabled{% endif %}>Search collections</button>
+      {% if not collection_options and not google %}<p class="muted small">No active provider offers this search.</p>{% endif %}
+    </form>
+    <div id="collectionResult" class="lookup-result" hidden></div>
+  </section>
+</div>
+
+<section class="card">
+  <div class="card-head"><h2>Recent lookups</h2></div>
+  {% if recent %}
+  <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Provider</th><th>Indicator (defanged)</th><th>Type</th><th>Verdict</th><th>Score</th><th>Fetched (UTC)</th></tr></thead><tbody>
+    {% for r in recent %}<tr><td>{{ r.provider }}</td><td><code>{{ r.indicator|defang }}</code></td><td>{{ r.indicator_type or '—' }}</td><td><span class="verdict verdict-{{ r.verdict or 'unknown' }}">{{ r.verdict or 'unknown' }}</span></td><td>{{ r.score if r.score is not none else '—' }}</td><td class="mono small">{{ r.fetched_at[:19].replace('T', ' ') }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<p class="muted">No lookups yet.</p>{% endif %}
+</section>
+
+<dialog id="tiDialog" class="modal drawer">
+  <div class="modal-head"><h2 id="tiDialogTitle">Add provider</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="tiForm" class="stack">
+      <input type="hidden" name="id">
+      {% set kind_options = [] %}{% for key, meta in TI_KINDS.items() %}{% set _ = kind_options.append((key, meta.label, '')) %}{% endfor %}{{ choice('kind', 'Provider', kind_options, id='tiKind', required=True) }}
+      {# Nothing is preselected. The fields appear for the type that was chosen. #}
+      <div class="stack" data-rest hidden>
+      <div class="field-grid">
+        <label class="field"><span>Display name</span><input name="name" required placeholder="e.g. Main threat intelligence" maxlength="80"></label>
+        <label class="field span-2"><span>API key <small id="tiKeyHint">(stored encrypted; leave blank when editing to keep existing key)</small></span><input name="api_key" type="password" autocomplete="new-password"></label>
+        <label class="field" id="tiUsernameField" hidden><span>Basic auth username (optional; encrypted)</span><input name="username" type="password" autocomplete="new-password"></label>
+        <label class="field" id="tiPasswordField" hidden><span>Basic auth password (optional; encrypted)</span><input name="password" type="password" autocomplete="new-password"></label>
+        <label class="field span-2" id="tiHeadersField" hidden><span>Extra headers (JSON, optional; encrypted) <small>(leave blank when editing to keep existing headers)</small></span><input name="headers_json" type="password" autocomplete="new-password" placeholder='{"X-Tenant": "..."}'></label>
+      </div>
+      <p class="fineprint" id="tiKindDesc"></p>
+      <div id="tiConfigFields" class="field-grid" hidden></div>
+      <label class="check-line"><input type="checkbox" name="enabled" checked> <span>Enable for automatic enrichment during AI runs</span></label>
+      </div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+      <div class="alert alert-danger" id="tiError" hidden></div>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script id="tiData" type="application/json">{{ ti_providers|tojson }}</script>
+<script id="tiKinds" type="application/json">{{ TI_KINDS|tojson }}</script>
+<script>
+(function () {
+  const data = JSON.parse(document.getElementById('tiData').textContent || '[]');
+  const kinds = JSON.parse(document.getElementById('tiKinds').textContent || '{}');
+  const byId = Object.fromEntries(data.map(p => [String(p.id), p]));
+  const form = document.getElementById('tiForm'); const kindSel = Volk.choice('tiKind');
+  const desc = document.getElementById('tiKindDesc'); const errEl = document.getElementById('tiError'); const keyHint = document.getElementById('tiKeyHint');
+  const cfgWrap = document.getElementById('tiConfigFields');
+  function renderConfigFields(kind, existing) {
+    const fields = (kinds[kind] || {}).config_fields || [];
+    const cfg = existing && existing.kind === kind ? (existing.config || {}) : {};
+    cfgWrap.innerHTML = '';
+    cfgWrap.hidden = !fields.length;
+    fields.forEach(f => {
+      const lab = document.createElement('label'); lab.className = 'field';
+      const raw = cfg[f.key] !== undefined && cfg[f.key] !== null ? cfg[f.key] : (f.default || '');
+      lab.innerHTML = '<span>' + Volk.esc(f.label) + '</span><input data-ti-config="' + Volk.esc(f.key) + '" value="' + Volk.esc(String(raw)) + '" placeholder="' + Volk.esc(f.placeholder || '') + '">';
+      cfgWrap.appendChild(lab);
+    });
+  }
+  function syncKind(existing) {
+    form.querySelector('[data-rest]').hidden = !kindSel.value;
+    const k = kinds[kindSel.value] || {};
+    desc.textContent = k.description || '';
+    keyHint.textContent = k.needs_key === false ? '(optional for this kind; stored encrypted; leave blank when editing to keep existing key)' : '(stored encrypted; leave blank when editing to keep existing key)';
+    const custom = kindSel.value === 'custom_http';
+    const headersField = document.getElementById('tiHeadersField');
+    if (headersField) headersField.hidden = !custom;
+    const userField = document.getElementById('tiUsernameField');
+    if (userField) userField.hidden = !custom;
+    const passField = document.getElementById('tiPasswordField');
+    if (passField) passField.hidden = !custom;
+    renderConfigFields(kindSel.value, existing);
+  }
+  kindSel.addEventListener('change', () => syncKind(null));
+  function keepKind(current) {
+    if (!current || kinds[current]) return;
+    const box = document.getElementById('tiKind').querySelector('div');
+    if (Array.from(box.querySelectorAll('input')).some(i => i.value === current)) return;
+    const lab = document.createElement('label');
+    lab.innerHTML = '<input type="radio" name="kind" value="' + Volk.esc(current) + '"><span>' + Volk.esc(current) + ' (kept)</span>';
+    box.appendChild(lab);
+  }
+  function openForm(p) {
+    form.reset(); errEl.hidden = true; form.querySelector('[name="id"]').value = p ? p.id : '';
+    document.getElementById('tiDialogTitle').textContent = p ? 'Edit provider' : 'Add provider';
+    if (p) { form.querySelector('[name="name"]').value = p.name; keepKind(p.kind); kindSel.value = p.kind; form.querySelector('[name="enabled"]').checked = !!p.enabled; }
+    else { kindSel.value = ''; form.querySelector('[name="enabled"]').checked = true; }
+    syncKind(p); Volk.openDialog('tiDialog');
+  }
+  document.querySelectorAll('.add-ti').forEach(b => b.addEventListener('click', () => openForm(null)));
+  document.querySelectorAll('.edit-ti').forEach(b => b.addEventListener('click', () => { openForm(byId[b.dataset.id]); if (b.dataset.focus) form.elements[b.dataset.focus].focus(); }));
+  document.querySelectorAll('.test-ti').forEach(b => b.addEventListener('click', async () => {
+    const label = b.textContent; b.disabled = true; b.textContent = 'Testing…';
+    try { const r = await Volk.api('/api/ti-providers/' + b.dataset.id + '/test', 'POST', {}); Volk.toast(r.ok ? 'The provider answered.' : 'The test failed. The reason is on the card.', r.ok ? 'ok' : 'err'); setTimeout(() => location.reload(), 900); }
+    catch (e) { Volk.toast(e.message, 'err'); b.disabled = false; b.textContent = label; }
+  }));
+  document.querySelectorAll('.delete-ti').forEach(b => b.addEventListener('click', async () => { if (!await Volk.confirm('Delete provider?', '"' + b.dataset.name + '" and its stored key will be removed.', 'Delete', true)) return; try { await Volk.api('/api/ti-providers/' + b.dataset.id, 'DELETE'); location.reload(); } catch (e) { Volk.toast(e.message, 'err'); } }));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); errEl.hidden = true; const fd = new FormData(form); const id = fd.get('id');
+    const payload = { name: fd.get('name') || '', kind: fd.get('kind'), enabled: fd.get('enabled') === 'on' };
+    if (fd.get('api_key')) payload.api_key = fd.get('api_key');
+    if (fd.get('username')) payload.username = fd.get('username');
+    if (fd.get('password')) payload.password = fd.get('password');
+    if (fd.get('headers_json')) payload.headers_json = fd.get('headers_json');
+    const meta = kinds[fd.get('kind')] || {};
+    if (Array.isArray(meta.config_fields) && meta.config_fields.length) {
+      const config = Object.assign({}, (id && byId[id] && byId[id].config) || {});
+      form.querySelectorAll('[data-ti-config]').forEach(el => { config[el.dataset.tiConfig] = el.value; });
+      payload.config = config;
+    }
+    try { if (id) await Volk.api('/api/ti-providers/' + id, 'POST', payload); else await Volk.api('/api/ti-providers', 'POST', payload); Volk.closeDialog('tiDialog'); Volk.toast('Provider saved.', 'ok'); setTimeout(() => location.reload(), 450); }
+    catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
+  });
+
+  const lookupForm = document.getElementById('lookupForm'), wanted = new URLSearchParams(location.search).get('indicator');
+  // Filled in only. A lookup leaves the network, so a person starts it.
+  if (wanted) { lookupForm.indicator.value = wanted; lookupForm.scrollIntoView({ block: 'center' }); lookupForm.indicator.focus(); }
+  const lr = document.getElementById('lookupResult');
+  function esc(s) { return Volk.esc(s); }
+  function renderResult(res) {
+    const r = res.result || res, d = r.details || {}, ds = r.detection_summary || {};
+    const scoreLabel = r.score_kind === 'provider_assessment' ? 'Threat score' : r.score_kind === 'engine_ratio' ? 'Detection score' : 'Score';
+    let h = '<div class="intel-head"><div><span class="kind-pill kind-intel">' + esc(r.indicator_type || 'indicator') + '</span> <code>' + esc(r.indicator) + '</code></div><span class="verdict verdict-' + esc(r.verdict || 'unknown') + '">' + esc(r.verdict || 'unknown') + '</span></div>';
+    h += '<div class="intel-meta"><span>Provider: <strong>' + esc(r.provider || res.provided_by || '') + '</strong></span>' + (r.score !== null && r.score !== undefined ? '<span>' + esc(scoreLabel) + ': <strong>' + esc(r.score) + '</strong></span>' : '') + (r.verdict_source ? '<span>Based on: <strong>' + esc(String(r.verdict_source).replace(/_/g, ' ')) + '</strong></span>' : '') + '</div>';
+    h += '<p>' + esc(r.summary || '') + '</p>';
+    const facts = [];
+    const hasStats = ds.malicious !== undefined || ds.engines_total !== undefined || (d.last_analysis_stats && Object.keys(d.last_analysis_stats).length);
+    if (hasStats) {
+      const st = ds.malicious !== undefined ? ds : (d.last_analysis_stats || {});
+      const total = Number(ds.engines_total !== undefined ? ds.engines_total : ((st.malicious || 0) + (st.suspicious || 0) + (st.harmless || 0) + (st.undetected || 0)));
+      const flagged = Number(ds.flagged !== undefined ? ds.flagged : ((st.malicious || 0) + (st.suspicious || 0)));
+      facts.push(['Engine detections', total ? ((flagged ? flagged + ' of ' + total + ' engines flagged' : 'No engines flagged') + ' — ' + (st.malicious || 0) + ' malicious, ' + (st.suspicious || 0) + ' suspicious, ' + (st.harmless || 0) + ' harmless, ' + (st.undetected || 0) + ' undetected') : 'No engine statistics returned']);
+    } else {
+      facts.push(['Engine detections', 'No engine statistics returned']);
+    }
+    const gv = r.provider_verdict || (r.gti_verdict !== undefined ? r.gti_verdict : (d.provider_verdict || d.gti_verdict));
+    const gs = r.score !== null && r.score !== undefined ? r.score : (r.gti_score !== undefined ? r.gti_score : d.gti_score);
+    const gsev = r.severity || (r.gti_severity !== undefined ? r.gti_severity : (d.severity || d.gti_severity));
+    if (gv) facts.push(['Provider assessment', [gv, gs !== null && gs !== undefined ? 'threat score ' + gs : '', gsev ? 'severity ' + gsev : ''].filter(Boolean).join(', ')]);
+    const rep = r.reputation !== undefined ? r.reputation : d.reputation;
+    if (rep !== null && rep !== undefined) facts.push(['Community reputation', String(rep)]);
+    if (d.last_analysis_date) facts.push(['Last analysed', String(d.last_analysis_date).replace('T', ' ').replace('Z', ' UTC')]);
+    if (d.meaningful_name) facts.push(['Name', d.meaningful_name]);
+    if (d.type_description) facts.push(['Type', d.type_description]);
+    if (d.as_owner || d.asn) facts.push(['Network owner', [d.as_owner, d.asn ? 'AS' + d.asn : ''].filter(Boolean).join(' · ')]);
+    if (d.network) facts.push(['Network', d.network]);
+    if (d.country) facts.push(['Country', d.country]);
+    if (d.registrar) facts.push(['Registrar', d.registrar]);
+    if (d.creation_date) facts.push(['Created', String(d.creation_date).replace('T', ' ').replace('Z', ' UTC')]);
+    if (d.size !== null && d.size !== undefined) facts.push(['Size', String(d.size)]);
+    if (d.magic) facts.push(['File type', d.magic]);
+    if (d.categories && d.categories.length) facts.push(['Categories', d.categories.join(', ')]);
+    if (d.total_votes) facts.push(['Community votes', (d.total_votes.harmless || 0) + ' harmless, ' + (d.total_votes.malicious || 0) + ' malicious']);
+    h += '<dl class="finding-facts intel-facts">' + facts.map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>').join('') + '</dl>';
+    const top = Array.isArray(r.top_detections) ? r.top_detections : (Array.isArray(d.top_detections) ? d.top_detections : []);
+    if (top.length) {
+      h += '<details class="raw-details" open><summary>Flagging engines (' + top.length + ')</summary><ul class="intel-detections">' +
+        top.map(x => '<li><strong>' + esc(x.engine || 'Engine') + '</strong> <span class="verdict verdict-' + (x.category === 'malicious' ? 'malicious' : 'suspicious') + '">' + esc(x.category || '') + '</span> ' + esc(x.result || '') + '</li>').join('') + '</ul></details>';
+    }
+    if (r.tags && r.tags.length) h += '<div class="tags">' + r.tags.map(t => '<span class="tag">' + esc(t) + '</span>').join('') + '</div>';
+    if (r.references && r.references.length) h += '<div class="ref-links">' + r.references.filter(u => /^https?:\/\//i.test(u)).map(u => '<a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">Reference ' + Volk.icon('external') + '</a>').join('') + '</div>';
+    if (r.details && Object.keys(r.details).length) h += '<details class="raw-details"><summary>Structured details</summary><pre class="code-block">' + esc(JSON.stringify(r.details, null, 2)) + '</pre></details>';
+    lr.innerHTML = h; lr.hidden = false;
+  }
+  lookupForm.addEventListener('submit', async (e) => {
+    e.preventDefault(); const fd = new FormData(lookupForm); lr.hidden = false; lr.innerHTML = '<div class="loading-row"><div class="spinner sm"></div> Querying provider…</div>';
+    try { const res = await Volk.api('/api/intel/lookup', 'POST', { provider_id: fd.get('provider_id') || null, indicator: fd.get('indicator') }); renderResult(res); }
+    catch (err) { lr.innerHTML = '<div class="alert alert-danger">' + esc(err.message) + '</div>'; }
+  });
+  const cform = document.getElementById('collectionForm'); const cr = document.getElementById('collectionResult');
+  cform.addEventListener('submit', async (e) => {
+    e.preventDefault(); const fd = new FormData(cform); cr.hidden = false; cr.innerHTML = '<div class="loading-row"><div class="spinner sm"></div> Searching collections…</div>';
+    try {
+      const res = await Volk.api('/api/intel/search', 'POST', { provider_id: fd.get('provider_id') || null, query: fd.get('query') });
+      if (!res.items.length) { cr.innerHTML = '<p class="muted">No collections matched that query.</p>'; return; }
+      cr.innerHTML = '<div class="collection-list">' + res.items.map(it => '<div class="collection-item"><div class="mini-label">' + esc(it.collection_type || it.type || 'collection') + '</div><h3>' + esc(it.name || it.id) + '</h3><p class="muted small">' + esc(it.description || '') + '</p></div>').join('') + '</div>';
+    } catch (err) { cr.innerHTML = '<div class="alert alert-danger">' + esc(err.message) + '</div>'; }
+  });
+})();
+</script>
+{% endblock %}

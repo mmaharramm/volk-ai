@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}AI recording{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>AI recording</h1>
+    <p class="lede" id="lede">What Volk sent to an AI model, and what came back.</p>
+  </div>
+</section>
+
+{% if not may_configure %}
+<div class="card empty"><span class="empty-mark">{{ icon("lock") }}</span><h2>Only for admins</h2><p class="muted">AI recordings hold raw log data, so only an account with the role admin can read them.</p></div>
+{% else %}
+<section class="card" id="control" aria-labelledby="controlTitle">
+  <div class="card-head">
+    <div><h2 id="controlTitle">Recording</h2><p class="card-state" id="controlState">Loading…</p></div>
+    {% if may_configure %}<label class="switch-line"><input type="checkbox" role="switch" class="switch" id="recSwitch" disabled><span id="recWord">Off</span><span class="sr-only">, record AI calls</span></label>{% endif %}
+  </div>
+  <p class="muted small">Recordings hold log data as it was sent, including host names, user names and IP addresses. They are stored encrypted in Volk's database{% if auth_required %}, and only accounts with the role admin can read them{% endif %}. Volk hides passwords and keys it recognises before it sends anything. <strong>Older recordings can still contain some.</strong></p>
+  {% if may_configure %}
+  <form class="list-tools" id="keepForm"><label class="field-inline"><span>Delete after</span><input type="number" name="days" min="0" max="3650" step="1" required aria-describedby="keepHint"></label><span class="small" id="keepHint">days, 0 keeps them forever</span><button class="btn btn-sm" type="submit">Save</button></form>
+  {% endif %}
+  <div class="alert alert-danger" id="controlError" hidden></div>
+</section>
+
+<div class="list-bar">
+  <form class="filters list-tools" id="tools">
+    <label class="field-inline"><span>Step</span><select name="stage"><option value="">Any</option></select></label>
+    <label class="field-inline"><span>Case</span><input name="case_id" placeholder="HUNT-1A2B3C" autocomplete="off"></label>
+    <button class="btn btn-xs" type="submit">Apply</button>
+    <button class="btn btn-xs" type="button" id="clearBtn" hidden>Clear filters</button>
+  </form>
+</div>
+<div class="split is-live" id="split" hidden>
+  <div>
+    <div class="card split-list" id="list"></div>
+    <div class="pager" id="pager" hidden></div>
+    <p class="fresh" id="fresh"></p>
+  </div>
+  <section class="card split-detail" id="detail" aria-label="Selected recording" tabindex="-1" hidden></section>
+</div>
+<div class="card empty" id="nothing" hidden></div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if may_configure %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, $ = (id) => document.getElementById(id), ADMIN = {{ may_configure|tojson }}, SIZE = 25, KEYS = ['stage', 'case_id'];
+  const url = new URLSearchParams(location.search), f = {}, tools = $('tools'), narrow = window.matchMedia('(max-width: 980px)'), n = (x) => Number(x || 0).toLocaleString('en');
+  KEYS.forEach(k => { f[k] = url.get(k) || ''; });
+  let page = parseInt(url.get('page'), 10) || 1, chosen = url.get('open') || '', rows = [], turn = 0, asked = 0, drawn = '', days = 30;
+  Object.entries(V.stages).forEach(([k, v]) => tools.stage.insertAdjacentHTML('beforeend', '<option value="' + k + '">' + v + '</option>'));
+  const step = (s) => V.stages[s] || V.words(s), at = (t) => esc(V.utc(t).slice(0, 16)) + ' UTC';
+  const caseHref = (id) => (id.startsWith('INC') ? '/incidents/' : '/hunts/') + encodeURIComponent(id);
+  const qs = (extra) => { const p = new URLSearchParams(); Object.entries(Object.assign({}, f, extra)).forEach(([k, v]) => { if (v) p.set(k, v); }); return p.toString(); };
+  function address() { const q = qs({ page: page > 1 ? page : '', open: chosen }); history.replaceState(null, '', location.pathname + (q ? '?' + q : '')); }
+  function html(x) {
+    return '<h2>' + esc(step(x.stage)) + '</h2><p class="muted small">' + (x.case_id ? '<a href="' + caseHref(x.case_id) + '#panel-runs">' + esc(x.case_id) + '</a>, ' : '') + at(x.ts) + '</p>' +
+      '<dl class="finding-facts"><div><dt>Model</dt><dd>' + esc(x.model) + ' <span class="muted">' + esc(x.provider_name) + '</span></dd></div><div><dt>Tokens</dt><dd>' + (x.input_tokens || x.output_tokens ? n(x.input_tokens) + ' sent, ' + n(x.output_tokens) + ' received' : 'Not reported by the model') + '</dd></div><div><dt>Time taken</dt><dd>' + (x.duration_ms / 1000).toFixed(1) + ' s</dd></div>' +
+      (x.privacy_mode && x.privacy_mode !== 'raw' ? '<div><dt>Names</dt><dd>Replaced before sending</dd></div>' : '') + '</dl>' +
+      '<section class="decide"><h3>Answer from the model</h3><pre class="code-block" tabindex="0" aria-label="Answer from the model">' + esc(x.response || 'Empty') + '</pre></section>' +
+      '<section class="decide"><h3>Sent to the model</h3><pre class="code-block" tabindex="0" aria-label="Sent to the model">' + esc(x.request || 'Empty') + '</pre></section>' +
+      (ADMIN ? '<div class="card-actions"><button class="btn btn-sm btn-ghost-danger" type="button" data-remove="' + esc(x.id) + '">Delete recording</button></div>' : '');
+  }
+  async function show(id, moved) {
+    const mine = ++asked, d = $('detail'), small = narrow.matches;
+    document.querySelectorAll('#list .split-item').forEach(b => { if (b.dataset.id === id && !small) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+    d.hidden = small;
+    if ((small && !moved) || (!small && drawn === id)) return;
+    let x;
+    try { x = (await V.api('/api/llm-records/' + encodeURIComponent(id))).record; }
+    catch (e) { if (mine === asked) { if (moved) V.toast(e.message, 'err'); if (!small) { drawn = ''; d.innerHTML = '<div class="alert alert-danger">Could not load this recording. ' + esc(e.message) + '</div>'; } } return; }
+    if (mine !== asked) return;
+    const body = '<div class="finding-card">' + html(x) + '</div>';
+    if (small) { V.reader('AI recording', body); return; }
+    drawn = id; d.innerHTML = body; d.scrollTop = 0;
+  }
+  async function load() {
+    const mine = ++turn; let r;
+    KEYS.forEach(k => { if (tools[k] !== document.activeElement) tools[k].value = f[k]; });
+    const filtered = KEYS.some(k => f[k]); $('clearBtn').hidden = !filtered;
+    try { const get = () => V.api('/api/llm-records?page_size=' + SIZE + '&' + qs({ page: page })); r = await get(); if (page > r.pages) { page = r.pages; r = await get(); } }
+    catch (e) { if (mine === turn) { $('controlError').textContent = 'Could not load the recordings. ' + e.message; $('controlError').hidden = false; } return; }
+    if (mine !== turn) return;
+    $('controlError').hidden = true; rows = r.records; days = Number(r.retention_days) || 0; address(); V.fresh($('fresh'), r.generated_at);
+    $('controlState').textContent = (r.enabled ? 'On. Every call to a model is stored' : 'Off. New calls are not stored') + (days ? ', and recordings are deleted after ' + days + (days === 1 ? ' day.' : ' days.') : '. Recordings are kept until somebody deletes them.');
+    if (ADMIN) { $('recSwitch').disabled = false; $('recSwitch').checked = r.enabled; $('recWord').textContent = r.enabled ? 'On' : 'Off'; const d = $('keepForm').days; if (d !== document.activeElement) d.value = days; }
+    $('split').hidden = !rows.length; $('nothing').hidden = !!rows.length;
+    if (!rows.length) {
+      drawn = ''; $('list').innerHTML = '';
+      $('nothing').innerHTML = '<span class="empty-mark">' + V.icon(filtered ? 'filter' : 'audit') + '</span>' + (filtered ? '<h2>No matching recordings</h2><p class="muted">Clear a filter to see more.</p>'
+        : '<h2>No recordings yet</h2><p class="muted">' + (r.enabled ? 'They appear here after the next AI run.' : 'Use a recording to check what a model was told and why it answered as it did.') + '</p>' + (r.enabled ? '<a class="btn btn-primary" href="/hunts">Go to hunts</a>' : ADMIN ? '<button class="btn btn-primary" type="button" id="startRec">Start recording</button>' : ''));
+      return;
+    }
+    const held = document.activeElement && document.activeElement.closest('#list .split-item') ? document.activeElement.dataset.id : '';
+    $('list').innerHTML = rows.map(x => '<button class="split-item no-dot" type="button" data-id="' + esc(x.id) + '"><span><b>' + esc(step(x.stage)) + '</b><small>' + esc(x.model) + ', ' + (x.duration_ms / 1000).toFixed(1) + ' s</small><small class="muted">' + (x.case_id ? esc(x.case_id) + ', ' : '') + at(x.ts) + '</small></span></button>').join('');
+    if (held) { const b = Array.from($('list').children).find(e => e.dataset.id === held); if (b) b.focus(); }
+    $('pager').hidden = r.pages < 2;
+    $('pager').innerHTML = '<span>' + r.total + ' recordings, page ' + page + ' of ' + r.pages + '</span><button class="btn btn-xs" type="button" data-p="-1"' + (page < 2 ? ' disabled' : '') + '>Previous</button><button class="btn btn-xs" type="button" data-p="1"' + (page >= r.pages ? ' disabled' : '') + '>Next</button>';
+    if (!chosen || rows.some(x => x.id === chosen)) show(chosen || rows[0].id, false);
+  }
+  async function save(body, done) {
+    $('controlError').hidden = true;
+    try { await V.api('/api/settings', 'POST', body); V.toast(done, 'ok'); } catch (e) { $('controlError').textContent = e.message; $('controlError').hidden = false; }
+    await load();
+  }
+  const change = () => { page = 1; chosen = ''; load(); }, start = () => save({ llm_record_enabled: true }, 'Recording is on.');
+  tools.addEventListener('submit', (e) => { e.preventDefault(); f.case_id = tools.case_id.value.trim().toUpperCase(); change(); });
+  tools.stage.addEventListener('change', () => { f.stage = tools.stage.value; change(); });
+  $('clearBtn').addEventListener('click', () => { KEYS.forEach(k => { f[k] = ''; }); tools.reset(); change(); tools.stage.focus(); });
+  $('nothing').addEventListener('click', (e) => { if (e.target.id === 'startRec') start(); });
+  $('list').addEventListener('click', (e) => { const b = e.target.closest('.split-item'); if (b) { chosen = b.dataset.id; address(); show(chosen, true); } });
+  $('pager').addEventListener('click', (e) => { const b = e.target.closest('[data-p]'); if (b) { page += +b.dataset.p; chosen = ''; load(); window.scrollTo(0, 0); } });
+  narrow.addEventListener('change', () => { drawn = ''; if (rows.length) show(chosen || rows[0].id, false); });
+  if (ADMIN) {
+    $('recSwitch').addEventListener('change', (e) => { e.target.disabled = true; if (e.target.checked) start(); else save({ llm_record_enabled: false }, 'Recording is off. Stored recordings stay.'); });
+    $('keepForm').addEventListener('submit', async (e) => {
+      e.preventDefault(); const v = parseInt(e.target.days.value, 10);
+      if (v === days) return;
+      // The server deletes older recordings in the same step.
+      if (v && (!days || v < days) && !await V.confirm('Delete older recordings now?', 'Recordings older than ' + v + (v === 1 ? ' day' : ' days') + ' are deleted right away and cannot be restored.', 'Save and delete', true)) { e.target.days.value = days; return; }
+      document.activeElement.blur(); save({ llm_record_retention_days: v }, 'Saved.');
+    });
+    document.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-remove]'); if (!b) return;
+      if ($('appModal').open) V.closeDialog('appModal');
+      if (!await V.confirm('Delete this recording?', 'The request and the answer are removed and cannot be restored.', 'Delete', true)) return;
+      try { await V.api('/api/llm-records/' + encodeURIComponent(b.dataset.remove), 'DELETE'); V.toast('Recording deleted.', 'ok'); chosen = ''; drawn = ''; load(); } catch (ex) { V.toast(ex.message, 'err'); }
+    });
+  }
+  document.addEventListener('volk:reconnected', load);
+  const want = chosen;
+  load().then(() => { if (want && (narrow.matches || !rows.some(x => x.id === want))) show(want, true); });
+  setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) load(); }, 30000);
+})();
+</script>
+{% endif %}
+{% endblock %}

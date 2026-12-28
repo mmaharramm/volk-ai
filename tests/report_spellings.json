@@ -1,0 +1,397 @@
+{
+ "about": "How reports write indicators, and what Volk should make of it. Synthetic values. found: recognised (selected: whether it is ticked at first). suggest: shown as a proposal, not ticked. unrecognised: in the list \"Looks like an indicator, not recognised\". never: must not appear as an item by itself. Types ip_range, sha512 and the lists suggest and unrecognised are new.",
+ "cases": [
+  {
+   "name": "url, scheme defanged",
+   "text": "hxxps[:]//evil-site[.]com/a",
+   "found": [
+    [
+     "url",
+     "https://evil-site.com/a"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "url, dot defanged",
+   "text": "hxxps://evil-site[.]com/a",
+   "found": [
+    [
+     "url",
+     "https://evil-site.com/a"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "one bracket",
+   "text": "evil-site[.com",
+   "found": [
+    [
+     "domain",
+     "evil-site.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "dot as a word",
+   "text": "evil-site(dot)com",
+   "found": [
+    [
+     "domain",
+     "evil-site.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "spaces around the bracket",
+   "text": "evil-site [.] com",
+   "found": [
+    [
+     "domain",
+     "evil-site.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "domain, dot defanged",
+   "text": "evil-site[.]com",
+   "found": [
+    [
+     "domain",
+     "evil-site.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "address, all dots defanged",
+   "text": "45[.]77[.]12[.]9",
+   "found": [
+    [
+     "ip",
+     "45.77.12.9"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "address, one dot defanged",
+   "text": "45.77[.]12.9",
+   "found": [
+    [
+     "ip",
+     "45.77.12.9"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "address with port",
+   "text": "45.77.12.9:8443",
+   "found": [
+    [
+     "ip",
+     "45.77.12.9"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": "keep the port as a detail"
+  },
+  {
+   "name": "address range",
+   "text": "45.77.12.0/24",
+   "found": [
+    [
+     "ip_range",
+     "45.77.12.0/24"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [
+    "45.77.12.0"
+   ],
+   "note": ""
+  },
+  {
+   "name": "version number",
+   "text": "Chrome 120.0.6099.71 was used",
+   "found": [],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "hash over two lines, 40+24",
+   "text": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4\n649b934ca495991b7852b855",
+   "found": [],
+   "selected": true,
+   "suggest": [
+    [
+     "sha256",
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ]
+   ],
+   "unrecognised": [],
+   "never": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4"
+   ],
+   "note": "joined value is only suggested"
+  },
+  {
+   "name": "hash over two lines, 32+32",
+   "text": "e3b0c44298fc1c149afbf4c8996fb924\n27ae41e4649b934ca495991b7852b855",
+   "found": [],
+   "selected": true,
+   "suggest": [
+    [
+     "sha256",
+     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ]
+   ],
+   "unrecognised": [],
+   "never": [
+    "e3b0c44298fc1c149afbf4c8996fb924",
+    "27ae41e4649b934ca495991b7852b855"
+   ],
+   "note": "two real MD5 values in a list look the same: show both readings, select none"
+  },
+  {
+   "name": "domain over two lines",
+   "text": "very-long-evil-\nsite.com",
+   "found": [],
+   "selected": true,
+   "suggest": [
+    [
+     "domain",
+     "very-long-evil-site.com"
+    ]
+   ],
+   "unrecognised": [],
+   "never": [
+    "site.com"
+   ],
+   "note": ""
+  },
+  {
+   "name": "international domain",
+   "text": "bücher-evil.com",
+   "found": [
+    [
+     "domain",
+     "xn--bcher-evil-9db.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [
+    "evil.com"
+   ],
+   "note": "show the readable form, search both forms"
+  },
+  {
+   "name": "punycode",
+   "text": "xn--bcher-kva.com",
+   "found": [
+    [
+     "domain",
+     "xn--bcher-kva.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "trailing dot",
+   "text": "evil-site.com.",
+   "found": [
+    [
+     "domain",
+     "evil-site.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "url on a well-known host",
+   "text": "https://raw.githubusercontent.com/bad/x/main/a.ps1",
+   "found": [
+    [
+     "url",
+     "https://raw.githubusercontent.com/bad/x/main/a.ps1"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "well-known host alone",
+   "text": "raw.githubusercontent.com",
+   "found": [
+    [
+     "domain",
+     "raw.githubusercontent.com"
+    ]
+   ],
+   "selected": false,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": "listed, not selected"
+  },
+  {
+   "name": "ipv6",
+   "text": "2a01:4f8::1",
+   "found": [
+    [
+     "ip",
+     "2a01:4f8::1"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "ipv4 inside ipv6",
+   "text": "::ffff:45.77.12.9",
+   "found": [
+    [
+     "ip",
+     "45.77.12.9"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": "search both spellings"
+  },
+  {
+   "name": "sha512",
+   "text": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "found": [
+    [
+     "sha512",
+     "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "file name",
+   "text": "run invoice.zip",
+   "found": [],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [
+    "invoice.zip"
+   ],
+   "never": [
+    
+   ],
+   "note": ".zip is also a real domain ending: a person decides"
+  },
+  {
+   "name": "file name or domain",
+   "text": "update-login.zip",
+   "found": [],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [
+    "update-login.zip"
+   ],
+   "never": [],
+   "note": "a person decides"
+  },
+  {
+   "name": "capital letters",
+   "text": "EVIL-SITE.COM",
+   "found": [
+    [
+     "domain",
+     "evil-site.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  },
+  {
+   "name": "email address",
+   "text": "boss@evil-site[.]com",
+   "found": [
+    [
+     "email",
+     "boss@evil-site.com"
+    ]
+   ],
+   "selected": true,
+   "suggest": [],
+   "unrecognised": [],
+   "never": [],
+   "note": ""
+  }
+ ]
+}

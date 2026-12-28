@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, source_state %}
+{% block title %}Query Lab{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Query Lab</h1>
+    <p class="lede">Queries are logged and not attached to a case.</p>
+  </div>
+</section>
+<form id="queryLabForm" class="card stack lab-form">
+  <div class="lab-bar">
+    {% if connectors|length == 1 %}<div class="field"><span>Data source</span><p class="only-one">{{ connectors[0].name }}</p><input type="hidden" name="connector_id" id="qlConnector" value="{{ connectors[0].id }}"></div>
+    {% else %}<label class="field"><span>Data source</span>
+      <select name="connector_id" id="qlConnector">
+        {% for c in connectors %}<option value="{{ c.id }}">{{ c.name }}{{ source_state(c) }}</option>{% else %}<option value="">No active data source</option>{% endfor %}
+      </select>
+    </label>{% endif %}
+    <label class="field"><span>Time range</span><select name="time_range"><option value="24h">Last 24 hours</option><option value="7d" selected>Last 7 days</option><option value="14d">Last 14 days</option><option value="30d">Last 30 days</option></select></label>
+    <label class="field"><span>Row limit</span><input type="number" name="limit" min="1" max="200" value="50"></label>
+  </div>
+  <div id="qlSource" aria-live="polite"></div>
+  <label class="field"><span>Query</span>
+    <textarea name="query" id="qlQuery" rows="9" data-voice placeholder="Write a query." required spellcheck="false"></textarea>
+  </label>
+  <div class="query-lab-foot">
+    <span class="fineprint"><span id="qlHint"></span> Results are not stored.</span>
+    <button class="btn btn-primary" type="submit" id="qlRunBtn"{% if not connectors %} disabled{% endif %}>{{ icon("play") }} Run query</button>
+  </div>
+  {% if not connectors %}<p class="needs-provider">Needs a data source. <a href="/connectors">Data sources</a></p>{% endif %}
+  <div class="alert alert-danger" id="qlError" hidden></div>
+</form>
+<section class="card result-card">
+  <div class="card-head"><h2 id="qlResultTitle">Results</h2><span class="muted small" id="qlResultMeta" role="status"></span></div>
+  <div id="qlResultBody" class="result-body"><p class="muted">No query run yet.</p></div>
+</section>
+{% endblock %}
+{% block scripts %}
+{% set src = [] %}{% for c in connectors %}{% set k = CONNECTOR_KINDS.get(c.kind, {}) %}{% set _ = src.append({'id': c.id, 'name': c.name, 'kind': k.get('label', ''), 'lang': c.query_language or k.get('query_language', ''), 'status': c.status, 'checked': c.last_checked_at, 'error': c.last_error}) %}{% endfor %}
+<script id="qlSources" type="application/json">{{ src|tojson }}</script>
+<script>
+(function () {
+  const EXAMPLES = {
+    'crowdstrike_cql': '#event_simpleName=ProcessRollup2\n| ImageFileName=/.*\\\\powershell\\.exe$/i\n| CommandLine=/.*(-enc|-EncodedCommand|FromBase64String).*/i\n| table([@timestamp, ComputerName, UserName, ImageFileName, CommandLine, ParentBaseFileName])\n| head(50)',
+    'defender_kql': 'DeviceProcessEvents\n| where FileName =~ "powershell.exe"\n| where ProcessCommandLine has_any ("-enc", "EncodedCommand", "FromBase64String")\n| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName\n| take 50',
+    'elastic_query_string': 'event.category:process and process.name:powershell.exe',
+  };
+  const sel = document.getElementById('qlConnector'); const q = document.getElementById('qlQuery'); const hint = document.getElementById('qlHint');
+  const sources = JSON.parse(document.getElementById('qlSources').textContent), ADMIN = {{ may.sources|tojson }}, box = document.getElementById('qlSource');
+  // Say before the query whether the source answered the last time somebody tested it.
+  function showSource() {
+    const c = sources.find(x => String(x.id) === sel.value); if (!c) return;
+    const kind = c.kind ? c.kind + '. ' : '', at = c.checked ? Volk.utc(c.checked).slice(0, 16) + ' UTC' : '';
+    const test = ADMIN ? '<button class="btn btn-sm" type="button" id="qlTest">' + (c.checked ? 'Test again' : 'Test connection') + '</button>' : '';
+    box.innerHTML = c.status === 'error' ? '<div class="fix"><p><strong>The last connection test failed.</strong> ' + esc(c.error || '') + ' <span class="muted">' + esc(kind + at) + '</span></p>' + test + (ADMIN ? '<a class="btn btn-sm" href="/connectors">Check settings</a>' : '') + '</div>'
+      : c.status === 'connected' ? '<p class="muted small">' + esc(kind) + 'Last connection test passed ' + esc(at) + '.</p>'
+      : '<div class="fix quiet"><p>' + esc(kind) + 'Not tested yet.</p>' + test + '</div>';
+  }
+  box.addEventListener('click', async (e) => {
+    if (e.target.id !== 'qlTest') return;
+    const c = sources.find(x => String(x.id) === sel.value); e.target.disabled = true; e.target.textContent = 'Testing…';
+    try { const r = await Volk.api('/api/connectors/' + c.id + '/test', 'POST', {}); c.status = r.ok ? 'connected' : 'error'; c.error = r.ok ? '' : r.message; c.checked = new Date().toISOString(); const o = sel.selectedOptions && sel.selectedOptions[0]; if (o) o.textContent = c.name + (r.ok ? '' : ' (last test failed)'); Volk.toast(r.ok ? 'The source answered.' : 'The test failed.', r.ok ? 'ok' : 'err'); }
+    catch (ex) { Volk.toast(ex.message, 'err'); }
+    showSource();
+  });
+  function syncExample() {
+    const c = sources.find(x => String(x.id) === sel.value); if (!c) return;
+    const lang = c.lang; if (lang === 'elastic_query_string') { hint.textContent = 'Connector uses Elasticsearch query string (Lucene). Only the first page is returned.'; }
+    else if (lang === 'crowdstrike_cql') { hint.textContent = 'Connector uses CrowdStrike CQL. Keep the time range tight and limit rows.'; }
+    else if (lang === 'defender_kql') { hint.textContent = 'Connector uses Microsoft Defender KQL via Graph runHuntingQuery. Timespan is derived from the selected range.'; }
+    else if (lang === 'custom_query') { hint.textContent = 'This connection uses a custom query language configured by its administrator. Write the read-only syntax it expects.'; }
+    else { hint.textContent = 'Read-only query.'; }
+    if (!q.value || q.dataset.auto === '1') { q.value = EXAMPLES[lang] || ''; q.dataset.auto = '1'; }
+  }
+  q.addEventListener('input', () => { q.dataset.auto = '0'; });
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!btn.disabled) form.requestSubmit(); } });
+  // A query you wrote stays when the connector changes. Only the example is replaced.
+  sel.addEventListener('change', () => { syncExample(); showSource(); });
+  syncExample(); showSource();
+  const form = document.getElementById('queryLabForm'); const errEl = document.getElementById('qlError'); const btn = document.getElementById('qlRunBtn');
+  function esc(s) { return Volk.esc(s); }
+  function cell(v) { if (v === null || v === undefined) return '<span class="muted">—</span>'; if (typeof v === 'object') return '<code class="cell-json">' + esc(JSON.stringify(v)) + '</code>'; return esc(String(v)); }
+  let last = null;
+  document.getElementById('qlResultBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-row]'); if (!b || !last) return;
+    const r = last.rows[+b.dataset.row];
+    Volk.reader('Row ' + (+b.dataset.row + 1), '<div class="kv-list row-fields">' + last.cols.map(c => '<div><span>' + esc(c) + '</span><span class="mono small">' + cell(r[c]) + '</span></div>').join('') + '</div>');
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); errEl.hidden = true;
+    const fd = new FormData(form); const cid = fd.get('connector_id');
+    if (!cid) { errEl.textContent = 'Select a data source.'; errEl.hidden = false; return; }
+    const label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Running read-only query…';
+    document.getElementById('qlResultBody').innerHTML = '<div class="loading-row"><div class="spinner sm"></div> Executing read-only query…</div>';
+    document.getElementById('qlResultTitle').textContent = 'Running…'; document.getElementById('qlResultMeta').textContent = '';
+    try {
+      const res = await Volk.api('/api/query', 'POST', { connector_id: parseInt(cid, 10), query: fd.get('query'), time_range: fd.get('time_range'), limit: parseInt(fd.get('limit') || '50', 10) });
+      document.getElementById('qlResultTitle').textContent = res.connector + ' · ' + res.query_language;
+      document.getElementById('qlResultMeta').textContent = res.row_count + ' matched · ' + res.rows.length + ' shown' + (res.truncated ? ' · truncated' : '');
+      let h = res.note ? '<div class="callout">' + esc(res.note) + '</div>' : '';
+      if (res.rows.length) {
+        const cols = res.columns && res.columns.length ? res.columns : Object.keys(res.rows[0]);
+        const has = (c) => res.rows.some(r => r[c] !== null && r[c] !== undefined && r[c] !== ''), shown = cols.filter(has), gone = cols.length - shown.length;
+        last = { rows: res.rows, cols: cols };
+        h += '<p class="muted small">Select a row number to see all fields.' + (gone ? ' ' + gone + ' empty column' + (gone === 1 ? ' is' : 's are') + ' hidden.' : '') + '</p>';
+        h += '<div class="table-wrap"><table class="data-table compact"><thead><tr><th>#</th>' + shown.map(c => '<th>' + esc(c) + '</th>').join('') + '</tr></thead><tbody>';
+        res.rows.forEach((r, i) => { h += '<tr><td><button class="row-link mono" type="button" data-row="' + i + '" aria-label="Show all fields of row ' + (i + 1) + '">' + (i + 1) + '</button></td>' + shown.map(c => '<td>' + cell(r[c]) + '</td>').join('') + '</tr>'; });
+        h += '</tbody></table></div>';
+      } else { h += '<div class="empty small-empty"><p class="muted">Query returned no rows. This is no proof of absence: confirm that the data source was present and complete for this time range.</p></div>'; }
+      document.getElementById('qlResultBody').innerHTML = h;
+    } catch (err) {
+      errEl.textContent = err.message; errEl.hidden = false;
+      document.getElementById('qlResultTitle').textContent = 'Query failed'; document.getElementById('qlResultMeta').textContent = '';
+      document.getElementById('qlResultBody').innerHTML = '<div class="empty small-empty"><p class="muted">Fix the issue above and run again. No query was retried automatically.</p></div>';
+    }
+    btn.disabled = false; btn.innerHTML = label;
+  });
+})();
+</script>
+{% endblock %}

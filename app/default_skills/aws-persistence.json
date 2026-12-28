@@ -1,0 +1,16 @@
+{
+  "key": "aws-persistence",
+  "name": "AWS persistence through IAM, keys and trust investigation",
+  "area": "cloud",
+  "needs": "AWS CloudTrail management events, IAM and STS logs",
+  "description": "Investigates durable access created in AWS through new IAM users, access keys, role trust changes, federation providers, service-specific credentials and resource policies that keep an attacker in the account.",
+  "guidance": "Question: Which IAM users, roles, access keys, trust policies or federation providers were created or changed to keep access, and what did the new identities do?\n\n1. Check the source: Confirm CloudTrail management events for all regions reach a central store, including IAM events in us-east-1 and STS AssumeRole. Count IAM and STS events per day; note latest timestamp. If trail logs are missing, search Config history, Event History, GuardDuty findings, CloudWatch and EDR for CLI use; record which sources answered.\n\n2. Main search: Search from 14 days before the alert until now, at most 14 days after, for CreateUser, CreateAccessKey, CreateLoginProfile or UpdateLoginProfile, AttachUserPolicy, PutUserPolicy, CreatePolicyVersion, AttachRolePolicy, PutRolePolicy, CreateRole, UpdateAssumeRolePolicy, CreateSAMLProvider, CreateOpenIDConnectProvider, CreateServiceSpecificCredential, CreateInstanceProfile, AddRoleToInstanceProfile, AddUserToGroup and Identity Center changes. Return event, actor ARN and key, IP, user agent, region, target and request fields.\n\n3. Wider search: Query by actor, access key ID, source IP and ASN, user agent, target user, role, policy ARN and trust account; list changes by the same principal and every AssumeRole or ConsoleLogin from new credentials. Search new keys used outside expected regions, IPs or user agents, external account IDs in trust policies, MFA and root changes, and resource policies on S3, Secrets Manager, Lambda or SNS.\n\n4. Pivots: List API calls by the new users, keys and roles, including failed attempts, data events and new IAM resources. Search EC2 user data, Lambda code and triggers, SSM documents, ECS tasks and snapshots for other persistence.\n\n5. Before and after: Extend 14 days before the alert and forward until now, at most 14 days after; find how the original credential was compromised before the persistence, and what resources were accessed after it.\n\n6. Harmless lookalikes to tell apart: IaC roles and users, CI/CD roles, break-glass accounts, onboarding, identity-provider sync, monitoring roles and admin key rotations look the same. Search for Terraform, CloudFormation or automation user agents, IAM changes from automation roles, and new identities missing from earlier credential-report data.\n\nFor the analyst: compare IAM users, keys, roles and trust policies with change tickets, IAM diffs, infrastructure state and the credential report, disable unknown credentials, rotate exposed secrets, and preserve logs.",
+  "technique_ids": [
+    "T1098.001",
+    "T1136.003",
+    "T1484.002",
+    "T1098.003"
+  ],
+  "sources": [],
+  "known_test": "In a test AWS account, create a test IAM role with a harmless trust policy and create an access key for a test user, then confirm the search returns CreateRole, UpdateAssumeRolePolicy and CreateAccessKey with actor, IP and request fields."
+}

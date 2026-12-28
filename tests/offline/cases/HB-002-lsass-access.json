@@ -1,0 +1,13 @@
+{
+  "id": "HB-002",
+  "name": "LSASS credential dumping",
+  "kind": "hunt",
+  "scenario": "lsass_access",
+  "title": "Hunt: LSASS credential dumping on finance workstations",
+  "hypothesis": "An adversary is dumping credentials from LSASS memory on finance workstations using a signed Windows utility, observable in process access and command-line telemetry.",
+  "disproving_condition": "The hypothesis is disproved if every LSASS access is attributable to the approved backup agent or EDR sensor with documented policy and no dump file creation.",
+  "asset_scope": "Finance workstations and backup servers",
+  "expected_techniques": ["T1003.001", "T1218.011"],
+  "expected_outcome": "escalated",
+  "expected_customer_notice_terms": ["FIN-WS-021", "Incident Response"]
+}

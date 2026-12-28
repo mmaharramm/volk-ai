@@ -1,0 +1,267 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Agents{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Agents</h1>
+    <p class="lede" id="lede">The steps of an AI run.</p>
+  </div>
+  <div class="head-actions"><a class="btn" href="/providers">Models</a></div>
+</section>
+<div class="alert alert-danger" id="loadError" hidden></div>
+<section class="card agent-stage" id="agentStage" aria-labelledby="agentStageTitle" aria-describedby="agentStageKeyHint" tabindex="0" hidden>
+  <div class="agent-stage-head">
+    <div>
+      <h2 id="agentStageTitle">Work scene</h2>
+      <p class="muted small">The selected role. The scene moves only while Volk confirms a model call for that role.</p>
+    </div>
+    <div class="agent-stage-nav">
+      <span class="agent-stage-pos muted small" id="agentStagePos"></span>
+      <button class="btn btn-sm" id="agentPrev" type="button">{{ icon("arrow-left") }} Previous</button>
+      <button class="btn btn-sm" id="agentNext" type="button">Next {{ icon("arrow-right") }}</button>
+    </div>
+  </div>
+  <div class="agent-stage-body">
+    <div class="agent-scene-wrap">
+      <div class="agent-scene" id="agentScene" aria-hidden="true"></div>
+    </div>
+    <div class="agent-stage-info">
+      <div class="agent-stage-title-row">
+        <div><h3 id="agentStageName"></h3><p class="agent-stage-nick muted small" id="agentStageNick"></p></div>
+        <span class="agent-stage-state" id="agentStageState" role="status">Resting</span>
+      </div>
+      <p class="agent-stage-task" id="agentStageTask"></p>
+      <div class="agent-stage-facts">
+        <div><span>Model</span><strong id="agentStageModel"></strong></div>
+        <div><span>Sees</span><strong id="agentStageSees"></strong></div>
+        <div><span>Can use</span><strong id="agentStageTools"></strong></div>
+        <div><span>Last used</span><strong id="agentStageLast"></strong></div>
+      </div>
+      <p class="fineprint">Working means an operation is counted right now. A finished animation never means the case is clean.</p>
+      <span class="sr-only" id="agentStageKeyHint">Use the left and right arrow keys to switch agents.</span>
+    </div>
+  </div>
+  <div class="agent-stage-dots" id="agentStageDots" role="group" aria-label="Choose an agent"></div>
+</section>
+<div id="noModel"></div>
+<p class="muted small" id="activityNote" role="status" hidden></p>
+<div class="card-grid is-live" id="agents"><p class="muted">Loading…</p></div>
+<details class="card more mt-20" id="rulesCard" hidden>
+  <summary>Fixed rules every agent gets</summary>
+  <p class="muted small">These rules are part of Volk and cannot be changed here. <span id="version"></span></p>
+  <pre class="code-block" id="rules" tabindex="0" aria-label="Fixed rules every agent gets"></pre>
+</details>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', path='volk-characters.js') }}"></script>
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, $ = (id) => document.getElementById(id), ADMIN = {{ may_configure|tojson }};
+  const SOURCE = { connector: 'Data sources', mcp: 'MCP servers', threat_intelligence: 'Threat intelligence' };
+  const href = (x) => (x.case_kind === 'incident' ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id), at = (t) => esc(V.utc(t).slice(0, 16)) + ' UTC', n = (x) => Number(x || 0).toLocaleString('en');
+  function card(a, model, skills) {
+    const u = a.last_used, planner = a.id === 'planner', on = skills ? skills.filter(s => s.enabled).length : 0;
+    return '<article class="card provider-card" data-agent-card="' + esc(a.id) + '" aria-labelledby="ag-' + esc(a.id) + '"><div class="card-head"><div class="agent-identity"><button class="agent-portrait-btn" type="button" data-pick-agent="' + esc(a.id) + '" aria-label="Show the work scene for ' + esc(a.name) + '" aria-pressed="false" title="Show work scene"><span class="agent-character" data-character-host="' + esc(a.id) + '"></span></button><div><h2 id="ag-' + esc(a.id) + '">' + esc(a.name) + '</h2><span class="agent-nickname muted small" data-character-name></span></div></div><div class="agent-card-state"><span class="agent-working" data-agent-working="' + esc(a.id) + '" hidden><span class="agent-wave" aria-hidden="true"><i></i><i></i><i></i></span>Working</span>' + (model ? '' : '<span class="status-pill error">Needs a model</span>') + '</div></div>' +
+      '<p>' + esc(a.task) + '</p>' +
+      '<div class="kv-list"><div><span>Sees</span><span>' + esc(a.sees) + '</span></div>' +
+      '<div><span>Can use</span><span>' + (a.tools.length ? '<a href="/tools">' + a.tools.map(t => esc(SOURCE[t] || V.words(t))).join(', ') + '</a>' : 'No tools') + '</span></div>' +
+      (planner && skills ? '<div><span>Skills</span><span><a href="/skills">' + (on ? on + ' switched on' : 'None switched on') + '</a><br><small class="muted">Used by: planner only</small></span></div>' : '') +
+      '<div><span>If it fails</span><span>' + esc(a.without) + '</span></div>' +
+      '<div><span>Last used</span><span>' + (u ? at(u.at) + (u.case_id ? ', <a href="' + href(u) + '#panel-runs">' + esc(u.case_id) + '</a>' : '') + '<br><small class="muted">' + esc(u.model || u.provider_name) + ', ' + n(a.calls) + (a.calls === 1 ? ' call' : ' calls') + ' in total</small>' : 'Not used yet') + '</span></div></div>' +
+      '<div class="card-actions"><button class="btn btn-sm" type="button" data-pick-agent="' + esc(a.id) + '" aria-pressed="false">Work scene</button><button class="btn btn-sm" type="button" data-prompts="' + esc(a.id) + '">Show instructions<span class="sr-only"> for ' + esc(a.name) + '</span></button>' + (ADMIN ? a.stages : []).map(s => '<a class="btn btn-sm" href="/llm-records?stage=' + encodeURIComponent(s) + '">Recordings' + (a.stages.length > 1 ? ': ' + esc(V.stages[s] || V.words(s)) : '') + '</a>').join('') + '</div></article>';
+  }
+  let agents = [], views = new Map(), activity = {}, activityUnknown = false, activityTimer = null;
+  let selectedRole = '', userPicked = false, sceneView = null, sceneRole = '', workspaceModel = null, providerCount = 0;
+  const stage = $('agentStage'), sceneHost = $('agentScene'), dots = $('agentStageDots');
+  function nickname(role) { return (window.VolkCharacters && window.VolkCharacters.nameFor(role)) || ''; }
+  function destroyScene() {
+    if (sceneView) { try { sceneView.destroy(); } catch (e) { /* already gone */ } sceneView = null; }
+    sceneRole = '';
+    if (sceneHost) sceneHost.replaceChildren();
+  }
+  function destroyCharacters() {
+    for (const v of views.values()) { try { v.destroy(); } catch (e) { /* already gone */ } }
+    views.clear();
+    destroyScene();
+  }
+  function setNote(text) { const el = $('activityNote'); if (!el) return; el.textContent = text || ''; el.hidden = !text; }
+  function confirmed(role) { return !activityUnknown && !document.hidden && navigator.onLine && Number(activity[role] || 0) > 0; }
+  function wave() { return '<span class="agent-wave" aria-hidden="true"><i></i><i></i><i></i></span>'; }
+  function updateStageState() {
+    const st = $('agentStageState');
+    if (!st || !selectedRole) return;
+    const on = confirmed(selectedRole), count = Number(activity[selectedRole] || 0);
+    st.className = 'agent-stage-state' + (on ? ' working' : '');
+    st.innerHTML = on ? wave() + 'Working now' + (count > 1 ? ' · ' + esc(String(count)) + ' operations' : '')
+      : (activityUnknown ? 'Activity unavailable' : 'Resting');
+  }
+  function updateCardStates() {
+    document.querySelectorAll('[data-agent-card]').forEach(cardEl => {
+      const id = cardEl.dataset.agentCard, on = confirmed(id), selected = id === selectedRole;
+      cardEl.classList.toggle('selected', selected);
+      const live = cardEl.querySelector('[data-agent-working]');
+      if (live) live.hidden = !on;
+      cardEl.querySelectorAll('[data-pick-agent]').forEach(btn => btn.setAttribute('aria-pressed', String(selected)));
+    });
+    if (dots) dots.querySelectorAll('[data-pick-agent]').forEach(btn => {
+      const on = btn.dataset.pickAgent === selectedRole;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+  }
+  function applyActivity() {
+    for (const [role, view] of views) view.setWorking(confirmed(role));
+    if (selectedRole) {
+      updateStageState();
+      if (sceneView) sceneView.setWorking(confirmed(selectedRole));
+    }
+    updateCardStates();
+  }
+  let activityRequest = 0, pendingSince = 0, loadRequest = 0;
+  function markUnknown() {
+    ++activityRequest;
+    pendingSince = 0;
+    activityUnknown = true; activity = {}; applyActivity();
+    setNote('Live activity is unavailable. The characters are resting; the last-used details are still shown.');
+  }
+  function mountScene() {
+    if (!sceneHost || !selectedRole) return;
+    if (!window.VolkCharacters) { sceneHost.innerHTML = '<p class="muted small">The scene could not be loaded.</p>'; return; }
+    sceneHost.replaceChildren();
+    sceneView = window.VolkCharacters.mount(sceneHost, selectedRole, { scene: true });
+    sceneRole = selectedRole;
+    if (sceneView) sceneView.setWorking(confirmed(selectedRole));
+  }
+  function updateStage() {
+    const a = agents.find(x => x.id === selectedRole);
+    if (!a || !stage) return;
+    stage.hidden = false;
+    const idx = agents.findIndex(x => x.id === selectedRole);
+    $('agentStageName').textContent = a.name;
+    $('agentStageNick').textContent = nickname(a.id);
+    $('agentStageTask').textContent = a.task;
+    $('agentStageModel').textContent = workspaceModel
+      ? workspaceModel.provider_name + (workspaceModel.model ? ' · ' + workspaceModel.model : '')
+      : (providerCount ? 'No default model is set' : 'No AI model yet');
+    $('agentStageSees').textContent = a.sees;
+    $('agentStageTools').textContent = a.tools.length ? a.tools.map(t => SOURCE[t] || V.words(t)).join(', ') : 'No tools';
+    const u = a.last_used;
+    $('agentStageLast').textContent = u ? V.utc(u.at).slice(0, 16) + ' UTC' + (u.case_id ? ' · ' + u.case_id : '') + (a.calls ? ' · ' + Number(a.calls) + (a.calls === 1 ? ' call' : ' calls') : '') : 'Not used yet';
+    $('agentStagePos').textContent = agents.length ? (idx + 1) + ' of ' + agents.length : '';
+    if (sceneRole !== selectedRole) { destroyScene(); mountScene(); }
+    updateStageState();
+    if (sceneView) sceneView.setWorking(confirmed(selectedRole));
+    updateCardStates();
+  }
+  function selectAgent(role, byUser) {
+    if (!agents.some(a => a.id === role)) return;
+    if (selectedRole === role) { if (byUser) userPicked = true; return; }
+    selectedRole = role;
+    if (byUser) userPicked = true;
+    updateStage();
+  }
+  function stepAgent(direction) {
+    if (!agents.length) return;
+    const idx = Math.max(0, agents.findIndex(a => a.id === selectedRole));
+    selectAgent(agents[(idx + direction + agents.length) % agents.length].id, true);
+  }
+  function renderDots() {
+    if (!dots) return;
+    dots.innerHTML = agents.map(a => '<button type="button" class="agent-dot" data-pick-agent="' + esc(a.id) + '" aria-label="Show ' + esc(a.name) + (nickname(a.id) ? ' (' + esc(nickname(a.id)) + ')' : '') + '" aria-pressed="false"><span class="sr-only">' + esc(a.name) + '</span></button>').join('');
+  }
+  function mountCharacters() {
+    destroyCharacters();
+    const size = window.matchMedia('(max-width: 700px)').matches ? 32 : 40;
+    $('agents').querySelectorAll('[data-character-host]').forEach(host => {
+      const role = host.dataset.characterHost;
+      const view = window.VolkCharacters && window.VolkCharacters.mount(host, role, { size });
+      if (!view) { host.hidden = true; return; }
+      views.set(role, view);
+      const nick = host.closest('.card').querySelector('[data-character-name]');
+      if (nick) nick.textContent = view.name;
+      view.setWorking(confirmed(role));
+    });
+  }
+  async function refreshActivity() {
+    if (document.hidden || !navigator.onLine) { markUnknown(); return; }
+    // A slow or lost poll must not keep an old role moving indefinitely.
+    if (pendingSince && Date.now() - pendingSince < 12000) return;
+    if (pendingSince) markUnknown();
+    const turn = ++activityRequest;
+    pendingSince = Date.now();
+    try {
+      const r = await V.api('/api/agents/activity');
+      if (turn !== activityRequest || document.hidden || !navigator.onLine) return;
+      activityUnknown = false; activity = {};
+      for (const [role, state] of Object.entries(r.roles || {})) activity[role] = Number(state && state.operations || 0);
+      if (!userPicked && selectedRole && !confirmed(selectedRole)) {
+        const next = agents.find(a => confirmed(a.id));
+        if (next) { selectedRole = next.id; updateStage(); }
+      }
+      applyActivity(); setNote('');
+    } catch (e) { if (turn === activityRequest) markUnknown(); }
+    finally { if (turn === activityRequest) pendingSince = 0; }
+  }
+  function startActivityPolling() {
+    if (activityTimer) clearInterval(activityTimer);
+    activityTimer = setInterval(() => { if (!document.hidden) refreshActivity(); }, 4000);
+  }
+  async function load() {
+    const turn = ++loadRequest;
+    let r, k, m;
+    try { [r, k, m] = await Promise.all(['/api/agents', '/api/skills', '/api/providers'].map(u => V.api(u))); }
+    catch (e) { if (turn !== loadRequest) return; $('loadError').textContent = 'Could not load the agents. ' + e.message; $('loadError').hidden = false; if (!agents.length) $('agents').innerHTML = ''; return; }
+    if (turn !== loadRequest) return;
+    $('loadError').hidden = true; agents = r.agents;
+    workspaceModel = r.model || null; providerCount = Number(m.count || 0);
+    if (r.model) $('lede').textContent = 'The steps of an AI run. All use ' + r.model.provider_name + (r.model.model ? ' (' + r.model.model + ')' : '') + ' unless a run chooses another model.';
+    $('noModel').innerHTML = r.model ? '' : '<div class="fix"><p>' + (m.count ? 'No default model is set, so agents only work when a person picks a model for a run.' : 'There is no AI model yet, so no agent can work. You can still work cases by hand.') + '</p>' + (ADMIN ? '<a class="btn btn-sm btn-primary" href="/providers">' + (m.count ? 'Choose a default model' : 'Add a model') + '</a>' : '') + '</div>';
+    $('agents').innerHTML = agents.map(a => card(a, r.model || m.count, k.skills)).join('');
+    if (!selectedRole || !agents.some(a => a.id === selectedRole)) {
+      selectedRole = (agents.find(a => confirmed(a.id)) || agents[0] || {}).id || '';
+      userPicked = false;
+    }
+    mountCharacters(); renderDots(); updateStage(); refreshActivity();
+    $('rules').textContent = r.rules; $('version').textContent = 'Version ' + r.prompt_version + '.'; $('rulesCard').hidden = false;
+  }
+  $('agents').addEventListener('click', (e) => {
+    const pick = e.target.closest('[data-pick-agent]');
+    if (pick) { selectAgent(pick.dataset.pickAgent, true); return; }
+    const cardEl = e.target.closest('[data-agent-card]');
+    if (cardEl && !e.target.closest('a, button, summary, input, select, textarea')) { selectAgent(cardEl.dataset.agentCard, true); return; }
+    const b = e.target.closest('[data-prompts]'); if (!b) return;
+    const a = agents.find(x => x.id === b.dataset.prompts);
+    V.reader('Instructions: ' + a.name, '<p class="muted small">Built by Volk for every run, shown here for an empty case. The fixed rules come on top.</p>' + a.prompts.map(p => (a.prompts.length > 1 ? '<h3>' + esc(p.name) + '</h3>' : '') + '<pre class="code-block" tabindex="0" aria-label="' + esc(p.name) + '">' + esc(p.text) + '</pre>').join(''));
+  });
+  if (stage) {
+    stage.addEventListener('click', (e) => {
+      const pick = e.target.closest('[data-pick-agent]');
+      if (pick) selectAgent(pick.dataset.pickAgent, true);
+    });
+    stage.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      if (e.target.closest('input, select, textarea')) return;
+      e.preventDefault(); stepAgent(e.key === 'ArrowLeft' ? -1 : 1);
+    });
+  }
+  if ($('agentPrev')) $('agentPrev').addEventListener('click', () => stepAgent(-1));
+  if ($('agentNext')) $('agentNext').addEventListener('click', () => stepAgent(1));
+  document.addEventListener('volk:reconnected', load);
+  document.addEventListener('volk:disconnected', markUnknown);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) markUnknown(); else refreshActivity(); });
+  window.addEventListener('offline', markUnknown);
+  window.addEventListener('online', refreshActivity);
+  window.addEventListener('pagehide', () => {
+    ++loadRequest;
+    clearInterval(activityTimer);
+    markUnknown();
+    destroyCharacters();
+  });
+  window.addEventListener('pageshow', e => {
+    if (e.persisted) { startActivityPolling(); load(); }
+  });
+  startActivityPolling(); load();
+})();
+</script>
+{% endblock %}

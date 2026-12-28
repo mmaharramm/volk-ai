@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Not found{% endblock %}
+{% block content %}
+<section class="empty">
+  <span class="empty-mark">{{ icon("search") }}</span>
+  <h1>Page not found</h1>
+  <p class="muted">{{ message }}</p>
+  <p class="muted">The record may have been deleted, or the link is incorrect.</p>
+  <a class="btn btn-primary" href="/">Return to Overview</a>
+</section>
+{% endblock %}

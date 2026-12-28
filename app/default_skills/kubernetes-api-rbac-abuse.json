@@ -1,0 +1,16 @@
+{
+  "key": "kubernetes-api-rbac-abuse",
+  "name": "Kubernetes API and RBAC abuse investigation",
+  "area": "containers",
+  "needs": "Kubernetes audit logs, RBAC config and cloud control-plane logs",
+  "description": "Investigates excessive or unusual Kubernetes API use: role and clusterrole binding changes, service account token creation, secret reads, pod exec or attach, privileged workload creation and control-plane or cloud identity abuse.",
+  "guidance": "Question: Which users, service accounts or external identities called the Kubernetes API in unusual ways or changed RBAC, and what did they read, run or deploy?\n\n1. Check the source: Confirm Kubernetes audit logs capture verbs, resources, users, service accounts, source IPs, user agents, response codes and requestObject (only at audit level Request or higher); auditing is off unless an audit policy and backend are configured, so missing rows prove nothing. Check cloud control-plane audit logs and RBAC. Count API requests, binding changes and exec events per cluster per day; note latest timestamp. If audit logs are absent, search cloud audit logs, node EDR, CI/CD logs and GitOps history; record which sources answered.\n\n2. Main search: Search 7 days before and after for changes to roles, clusterroles, rolebindings and clusterrolebindings; service account token requests; secret reads and lists; pods, deployments and jobs with privileged, hostPath, hostPID or hostNetwork; exec, attach, port-forward and cp; impersonation; certificate signing requests and anonymous requests. Return cluster, user, verb, resource, namespace, source IP, user agent and response.\n\n3. Wider search: Query by username, service account, group, source IP, user agent, namespace, resource, status; list every action by the same identity and every identity granted new permissions. Search cloud audit logs for cluster admin or IAM changes, kubeconfig or token creation, and CI/CD accounts outside pipelines.\n\n4. Pivots: For suspicious identities search what they read or changed: secrets and configmaps, cloud metadata or workload identity tokens, node access, other namespaces, persistent volumes and data stores. Search pod exec commands and images for credential access and lateral movement.\n\n5. Before and after: Extend 48 to 72 hours both ways; find the token or kubeconfig leak, discovery calls, privilege escalation, persistence and data access.\n\n6. Harmless lookalikes to tell apart: Cluster operators, GitOps controllers, autoscalers, monitoring agents, backup tools and namespace developers look the same. Search whether the identity is a known controller or pipeline account, whether user agent is kubectl, helm, Argo CD or Terraform, whether changes repeat from automation, and whether scope fits RBAC baseline.\n\nFor the analyst: compare RBAC with the GitOps baseline, verify cluster admin and workload identity permissions, rotate exposed tokens and kubeconfigs, and involve the platform team.",
+  "technique_ids": [
+    "T1609",
+    "T1610",
+    "T1098.006",
+    "T1613"
+  ],
+  "sources": [],
+  "known_test": "In a test cluster with audit logging, create a test namespace and a harmless rolebinding for a test service account, list pods once, then confirm the search returns the binding change and list call with user, verb, resource and source IP."
+}

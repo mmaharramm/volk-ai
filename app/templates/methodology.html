@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, hypothesis_example %}
+{% block title %}Methodology{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Methodology</h1>
+    <p class="lede">Volk encodes one threat-hunting track (following SEARCH) and one incident-response track (aligned to NIST SP 800-61). Every case moves through named stages, explicit gates, controlled outcomes and audience-specific reporting.</p>
+  </div>
+</section>
+
+<div class="method-layout">
+  <nav class="method-nav card" aria-label="Methodology sections">
+    <a href="#lifecycle">Lifecycle</a>
+    <a href="#hypothesis">Hypothesis standard</a>
+    <a href="#priority">Prioritisation 1–3 × 4</a>
+    <a href="#types">Hunt types</a>
+    <a href="#roe">Rules of engagement</a>
+    <a href="#escalation">Escalation matrix</a>
+    <a href="#outputs">Outputs &amp; metrics</a>
+    <a href="#glossary">Glossary</a>
+  </nav>
+
+  <div class="method-content">
+    <section id="lifecycle" class="card">
+      <h2>Two tracks, one evidence standard</h2>
+      <p class="muted">Analysts should always know exactly what they are doing, why it matters and what comes next. The stage is shown on every case, and the gateway checks are visible before a case can move forward.</p>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Threat Hunt stage</th><th>Method</th><th>Purpose</th><th>Gate to leave the stage</th></tr></thead>
+          <tbody>
+            {% for p in PHASES.hunt %}
+            <tr><td class="mono">{{ p.number }}</td><td><strong>{{ p.name }}</strong></td><td class="muted">{{ p.method }}</td><td>{{ p.purpose }}</td><td class="muted">{{ p.gate }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Incident Response stage</th><th>Method</th><th>Purpose</th><th>Gate to leave the stage</th></tr></thead>
+          <tbody>
+            {% for p in PHASES.incident %}
+            <tr><td class="mono">{{ p.number }}</td><td><strong>{{ p.name }}</strong></td><td class="muted">{{ p.method }}</td><td>{{ p.purpose }}</td><td class="muted">{{ p.gate }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <strong>Escalation is a hand-off, not a stage skip.</strong> A hunt that confirms or suspects malicious activity creates a linked incident. Evidence is copied and citations remapped so the incident record is self-contained and reviewable.
+      </div>
+    </section>
+
+    <section id="hypothesis" class="card">
+      <h2>The four-part hypothesis standard</h2>
+      <p class="muted">Every hypothesis must meet four criteria.</p>
+      <div class="four-grid">
+        <div class="four-item"><span class="four-num">1</span><h3>Specific</h3><p>Defines the adversary behaviour, the ATT&amp;CK technique and the assets in scope.</p></div>
+        <div class="four-item"><span class="four-num">2</span><h3>Testable</h3><p>Names the log source that records the behaviour.</p></div>
+        <div class="four-item"><span class="four-num">3</span><h3>Falsifiable</h3><p>States the evidence that would disprove it.</p></div>
+        <div class="four-item"><span class="four-num">4</span><h3>Time-bound</h3><p>Sets the search period and can be completed in one to two days.</p></div>
+      </div>
+      <div class="format-box">
+        <div class="mini-label">Accepted format</div>
+        <code>“[Adversary or technique] is performing [behaviour] on [asset group], observable in [data source]. The hypothesis is disproved if [evidence].”</code>
+      </div>
+      <h3 class="mt-20">Example</h3>
+      {{ hypothesis_example() }}
+    </section>
+
+    <section id="priority" class="card">
+      <h2>Prioritisation: score 1–3 on four factors</h2>
+      <p class="muted">Maximum 12. The score determines scheduling, not importance: 10–12 schedule next, 7–9 current quarter, below 7 backlog / development.</p>
+      <div class="priority-grid">
+        {% for key, f in PRIORITY_FACTORS.items() %}
+        <div class="priority-card">
+          <h3>{{ f.label }}</h3><p class="muted small">{{ f.description }}</p>
+          <ul class="plain-list">
+            {% for score, text in f.levels.items() %}<li><span class="score-pill">{{ score }}</span> {{ text }}</li>{% endfor %}
+          </ul>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="band-row">
+        <span class="band band-hot">10–12 · schedule next</span>
+        <span class="band band-warm">7–9 · current quarter</span>
+        <span class="band">below 7 · backlog / development</span>
+      </div>
+    </section>
+
+    <section id="types" class="card">
+      <h2>Four hunt types</h2>
+      <div class="three-grid">
+        {% for key, t in HUNT_TYPES.items() %}
+        <div class="mini-card"><span class="mini-label">{{ key.replace('_', ' ') }}</span><h3>{{ t.label }}</h3><p class="muted">{{ t.description }}</p></div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section id="roe" class="card">
+      <h2>Rules of engagement</h2>
+      <p class="muted">Volk enforces these rules in code.</p>
+      <ol class="numbered-list">
+        {% for rule in RULES_OF_ENGAGEMENT %}<li>{{ rule }}</li>{% endfor %}
+      </ol>
+      <div class="callout callout-danger">
+        <strong>Containment guard.</strong> AI can write a response recommendation; it cannot isolate a host, disable a user, block an indicator or add an exclusion. Write actions are not registered in v0.1.
+      </div>
+    </section>
+
+    <section id="escalation" class="card">
+      <h2>Escalation matrix</h2>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Finding classification</th><th>Required action</th><th>Timeframe</th></tr></thead>
+          <tbody>
+            {% for row in ESCALATION_MATRIX %}
+            <tr><td><span class="sev sev-{{ row.severity }}">{{ row.severity }}</span> {{ row.finding }}</td><td>{{ row.action }}</td><td class="nowrap">{{ row.timeframe }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="callout"><strong>Evidence standard.</strong> Each escalation states what was observed, the affected asset and user, time of activity in UTC, the basis for suspicion, and the query required to reproduce the finding.</div>
+    </section>
+
+    <section id="outputs" class="card">
+      <h2>Outputs and outcome metrics</h2>
+      <p class="muted">A hunt is complete only when its outcome has been operationalised, so recurrence is detected automatically. Outputs are drafted by Volk; deployment is a separate human action outside Volk.</p>
+      <div class="three-grid">
+        {% for key, d in DETECTION_OUTPUT_TYPES.items() %}
+        <div class="mini-card"><span class="mini-label">{{ key.replace('_', ' ') }}</span><h3>{{ d.label }}</h3><p class="muted small">{{ d.description }}</p></div>
+        {% endfor %}
+      </div>
+      <h3 class="mt-24">What we measure</h3>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Metric</th><th>Definition / intent</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Hunts completed</strong></td><td>Closed hunt records with a recorded outcome and reason. Outcome measure, not raw query count.</td></tr>
+            <tr><td><strong>Detection content created</strong></td><td>Scheduled searches, custom IOA rules, correlation rules and other outputs originating from hunts.</td></tr>
+            <tr><td><strong>ATT&amp;CK coverage</strong></td><td>Techniques used by priority adversaries with an associated hunt or detection.</td></tr>
+            <tr><td><strong>Visibility gaps</strong></td><td>Telemetry gaps identified and remediated. Missing telemetry is never closed as “no findings”.</td></tr>
+            <tr><td><strong>Time to escalate</strong></td><td>Elapsed time from confirmation of malicious activity to IR notification (target under 1 hour).</td></tr>
+            <tr><td><strong>Backlog health</strong></td><td>Open items, average age, and proportion scoring 10+ older than 30 days.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="fineprint">Volk deliberately does not use query counts or hours logged as performance measures.</p>
+    </section>
+
+    <section id="glossary" class="card">
+      <h2>Plain-language glossary</h2>
+      <dl class="glossary">
+        <div><dt>Hypothesis</dt><dd>A specific, testable, falsifiable and time-bound statement of adversary behaviour.</dd></div>
+        <div><dt>Disconfirming evidence</dt><dd>Evidence that would prove the hypothesis wrong. Seeking it prevents confirmation bias.</dd></div>
+        <div><dt>Baseline / benign control</dt><dd>A known-good pattern (for example approved IT automation) compared against suspicious activity.</dd></div>
+        <div><dt>Visibility gap</dt><dd>Telemetry that is missing or incomplete. A hunt with a gap cannot be called “no findings”.</dd></div>
+        <div><dt>ATT&amp;CK technique</dt><dd>A standard identifier (for example T1059.001) for an adversary behaviour.</dd></div>
+        <div><dt>Custom IOA</dt><dd>An Indicator of Attack rule in your endpoint protection. It detects behaviour rather than a static artefact.</dd></div>
+        <div><dt>Query language</dt><dd>The language in which a system is searched.</dd></div>
+        <div><dt>Evidence record</dt><dd>A tamper-evident result with its query, time range, row count and hash, referenced by findings.</dd></div>
+        <div><dt>Closing a case</dt><dd>The analyst who investigated records the outcome and closes the case with a reason. Volk lists what is still open and stores it with the case.</dd></div>
+      </dl>
+    </section>
+  </div>
+</div>
+{% endblock %}

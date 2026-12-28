@@ -1,0 +1,16 @@
+{
+  "key": "azure-persistence",
+  "name": "Azure and Entra ID persistence investigation",
+  "area": "cloud",
+  "needs": "Entra ID audit and sign-in logs, Azure Activity logs",
+  "description": "Investigates durable access created in Azure and Microsoft Entra ID through new application credentials, service principals, role assignments, federated identity or trust changes, new users and authentication method changes.",
+  "guidance": "Question: Which Azure or Entra principals gained durable access through new credentials, app registrations, role assignments, federated trust or authentication method changes, and what did they use it for?\n\n1. Check the source: Confirm Entra audit logs, sign-in logs, application logs, Azure Activity logs and identity protection logs are forwarded for the tenant, subscriptions and window. Count audit and sign-in events per day and note latest timestamp. If logs are absent, search Azure Activity, Microsoft 365 audit, CASB and EDR for CLI or browser activity; record which sources answered.\n\n2. Main search: Search from 14 days before the alert until now, at most 14 days after, for app credential or federated identity changes (Add service principal credentials, Update application – Certificates and secrets management), Add owner to service principal, Add member to role, Add app role assignment to service principal, domain federation changes, new authentication methods, device registration, new users and consent. Return actor, target, role, source IP, user agent and time.\n\n3. Wider search: Query by actor, app ID, service principal ID, role, IP, user agent and target user; list objects changed by the same actor or IP and every credential and role held by new apps. Search guest invitations, permanent privileged role assignments outside PIM, federation changes, Conditional Access changes, directory settings and Azure federated credentials.\n\n4. Pivots: Search actions by the new app, service principal or role: Graph API calls, mailbox, file and SharePoint access, Resource Manager, Key Vault, storage, VMs, role assignments, new credentials, service principal sign-ins and app-only tokens.\n\n5. Before and after: Extend 14 days before the alert and forward until now, at most 14 days after; find the initial access such as phishing, help-desk call or token theft, then persistence and data access.\n\n6. Harmless lookalikes to tell apart: Approved app onboarding, admin consent, service principal credential rotation, PIM activation, new-user onboarding, tenant federation with an acquired company and MDM device registration look the same. Search publisher, redirect URI, federation issuer, IaC user agent, role scope, PIM request details and baseline apps and auth methods.\n\nFor the analyst: compare with app inventory, change tickets and app owners, review credential expiry and owners, revoke unknown credentials, apps and roles, and verify Conditional Access and auth methods.",
+  "technique_ids": [
+    "T1098.001",
+    "T1098.003",
+    "T1484.002",
+    "T1556.006"
+  ],
+  "sources": [],
+  "known_test": "In a test Entra tenant, register a test app and add a client secret, assign a test user a test role, then confirm the search returns the credential addition and role assignment with actor, target and time."
+}

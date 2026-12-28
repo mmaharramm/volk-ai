@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Tell something{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Tell something</h1>
+    <p class="lede">No incident or case is needed first. Save a draft or submit your observations to the team as a new hunt.</p>
+  </div>
+  <div class="head-actions"><a class="btn" href="/">{{ icon("arrow-left") }} Back</a></div>
+</section>
+
+<div class="tell-shell" id="tellShell">
+  <aside class="card tell-rail" aria-label="Reports">
+    <button class="btn btn-block" type="button" id="newThreadBtn">{{ icon("plus") }} New report</button>
+    <div class="tell-rail-head"><span>Conversations</span><span class="muted small" id="threadCount"></span></div>
+    <div class="tell-threads" id="threadList" aria-live="polite"><p class="muted small">Loading…</p></div>
+    <details class="tell-next">
+      <summary>What happens next</summary>
+      <ol class="side-steps">
+        <li><strong>Recorded in Intake.</strong><span>Your text is kept as a hunt that is open for review.</span></li>
+        <li><strong>An analyst checks it.</strong><span>They complete the hypothesis, scope and plan before any AI run or query.</span></li>
+        <li><strong>You decide together.</strong><span>Evidence, findings and next steps stay under human review.</span></li>
+      </ol>
+      <p class="muted small">No incident needed. Use this for observations, questions or anything unusual that does not fit an alert.</p>
+    </details>
+  </aside>
+
+  <section class="card tell-main" aria-label="Report conversation">
+    <header class="tell-head">
+      <div class="tell-agent">
+        <span class="tell-agent-mark" aria-hidden="true">{{ icon("agent") }}</span>
+        <div class="tell-agent-text">
+          <h2 id="threadTitle">New report</h2>
+          <p class="muted small" id="threadSub">Tell Volk what you noticed. Nothing here runs a query or changes a case.</p>
+        </div>
+      </div>
+      <div class="tell-head-actions">
+        <span class="badge tell-status" id="threadStatus">Draft</span>
+        <a class="btn btn-sm" id="openHuntBtn" href="#" hidden>Open hunt</a>
+        <button class="btn btn-sm btn-ghost-danger" id="deleteThreadBtn" type="button" hidden>Delete</button>
+      </div>
+    </header>
+
+    <div class="tell-transcript" id="tellTranscript" role="log" aria-live="polite" aria-label="Conversation">
+      <div class="tell-empty">
+        <span class="tell-empty-mark" aria-hidden="true">{{ icon("agent") }}</span>
+        <h3>Start a report</h3>
+        <p class="muted">Write what you noticed. Volk can ask follow-up questions to make the report clear; an analyst reviews the hunt.</p>
+        <p class="fineprint">No case or incident is needed first. A report does not start any action or query.</p>
+      </div>
+    </div>
+    <p class="tell-notice" id="tellNotice" role="status" hidden></p>
+    <div class="alert alert-danger" id="tellError" role="alert" hidden></div>
+
+    <form id="tellForm" class="tell-composer" autocomplete="off" novalidate>
+      <div id="tellRecovery" hidden>
+        <p>This saved draft exceeds 4,000 characters. Shorten a copy to submit it. The original will stay in Conversations.</p>
+        <button type="button" class="btn" id="tellCopy">Edit a copy</button>
+      </div>
+      <details class="tell-details" id="tellDetails">
+        <summary>Report details <span class="muted small">short title and where or who is affected</span></summary>
+        <div class="field-grid">
+          <label class="field"><span>Short title <small>(optional)</small></span>
+            <input name="title" id="tellTitle" maxlength="180" placeholder="e.g. Suspicious PowerShell after invoice email">
+          </label>
+          <label class="field"><span>Where or who is affected <small>(optional)</small></span>
+            <input name="asset_scope" id="tellScope" maxlength="400" placeholder="e.g. FIN-WS-1, finance team">
+          </label>
+        </div>
+      </details>
+      <label class="field tell-text-field" for="tellText"><span class="sr-only">Your report</span>
+        <textarea name="text" id="tellText" aria-describedby="tellHint tellLength" rows="3" maxlength="4000" data-voice placeholder="Write what you noticed. Include what was seen, when, and where."></textarea>
+      </label>
+      <div class="tell-compose-row">
+        <p class="fineprint" id="tellHint">Ctrl/⌘ + Enter saves a draft. Send report creates a hunt from your messages and report details without calling a model.</p>
+        <span class="fineprint" id="tellLength">0 / 4,000</span>
+      </div>
+      <div class="tell-model-row" id="tellModelRow"></div>
+      <div class="tell-compose-actions">
+        <button type="button" class="btn" id="tellSave">Save draft</button>
+        <button type="button" class="btn" id="tellSend" hidden>Ask model</button>
+        <button type="submit" class="btn btn-primary" id="tellSubmit">Send report</button>
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+window.VOLK_TELL = {
+  providers: {{ providers|tojson }},
+  aiPaused: {{ ai_paused|tojson }}
+};
+</script>
+<script src="{{ url_for('static', path='tell.js') }}"></script>
+{% endblock %}

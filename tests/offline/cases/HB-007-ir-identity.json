@@ -1,0 +1,13 @@
+{
+  "id": "HB-007",
+  "name": "IR: identity compromise",
+  "kind": "incident",
+  "scenario": "impossible_travel",
+  "title": "Incident: impossible travel for a.novak@contoso.example",
+  "alert_source": "Entra ID risk alert: impossible travel for a.novak@contoso.example followed by a new inbox rule.",
+  "description": "Service desk reports the user received repeated MFA prompts and missing email.",
+  "severity": "high",
+  "expected_techniques": ["T1078.004", "T1621", "T1114.003"],
+  "expected_outcome": "escalated",
+  "expected_customer_notice_terms": ["FIN-LT-044", "Incident Response"]
+}

@@ -1,0 +1,13 @@
+{
+  "id": "HB-005",
+  "name": "DLL sideloading and periodic C2 beacon",
+  "kind": "hunt",
+  "scenario": "c2_beacon",
+  "title": "Hunt: DLL sideloading and periodic HTTPS beacon",
+  "hypothesis": "An adversary is using DLL sideloading on an operations workstation to beacon periodically over HTTPS to a newly registered command-and-control domain.",
+  "disproving_condition": "The hypothesis is disproved if the process, domain and connections are attributable to an approved software update channel with normal update cadence and signed binaries.",
+  "asset_scope": "Operations workstations (OPS-WS-*)",
+  "expected_techniques": ["T1574.001", "T1071.001", "T1573.002"],
+  "expected_outcome": "escalated",
+  "expected_customer_notice_terms": ["OPS-WS-007", "Incident Response"]
+}

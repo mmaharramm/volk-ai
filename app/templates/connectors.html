@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, choice %}
+{% block title %}Data sources{% endblock %}
+{% block content %}
+{% set on = connectors|selectattr('enabled')|list %}
+{% set ready = on|selectattr('status', 'equalto', 'connected')|list|length %}
+<section class="page-head">
+  <div>
+    <h1>Data sources</h1>
+    <p class="lede">{% if connectors %}{{ ready }} of {{ on|length }} active source{{ '' if on|length == 1 else 's' }} passed the last connection test.{% else %}Platforms the AI and your team can search.{% endif %}</p>
+  </div>
+  {% if may.sources and connectors %}<div class="head-actions"><button class="btn btn-primary add-connector" type="button">{{ icon("plus") }} Add data source</button></div>{% endif %}
+</section>
+
+{% if not connectors %}
+<div class="card empty"><span class="empty-mark">{{ icon("plug") }}</span><h2>No data source connected</h2><p class="muted">Connect a SIEM, EDR or log platform.</p>{% if may.sources %}<button class="btn btn-primary add-connector" type="button">Add a data source</button>{% endif %}</div>
+{% endif %}
+<div class="card-grid">
+  {% for x in connectors %}
+  {% set kind = CONNECTOR_KINDS.get(x.kind, {}) %}
+  {% set no_secret = kind.get('needs_secret') and not x.has_secret %}
+  <article class="card connector-card" aria-labelledby="con{{ x.id }}">
+    <div class="card-head">
+      <div><h2 id="con{{ x.id }}">{{ x.name }}</h2><div class="eyebrow">{{ kind.get('label', x.kind) }}</div></div>
+      <div class="badges"><span class="status-pill {{ 'connected' if x.status == 'connected' else ('error' if x.status == 'error' else 'unverified') }}">{{ {'connected': 'Connected', 'error': 'Test failed'}.get(x.status, 'Not tested') }}</span>
+        {% if may.sources %}<label class="switch-line"><input type="checkbox" role="switch" class="switch source-switch" data-url="/api/connectors/{{ x.id }}"{% if x.enabled %} checked{% endif %}><span>{{ 'On' if x.enabled else 'Off' }}<span class="sr-only">, {{ x.name }}</span></span></label>{% else %}<span class="badge">{{ 'On' if x.enabled else 'Off' }}</span>{% endif %}</div>
+    </div>
+    <p class="card-state">{% if not x.enabled %}<strong>Switched off, so no search uses it.</strong> {% endif %}{% if x.last_checked_at %}{{ 'Failed' if x.status == 'error' else 'Tested' }} {{ x.last_checked_at[:16].replace('T', ' ') }} UTC.{% if x.updated_at and x.updated_at > x.last_checked_at %} Changed since then, so test it again.{% endif %}{% else %}Nobody has tested yet whether it answers.{% endif %}</p>
+    {% if no_secret %}<div class="fix"><p>The credentials are missing, so this source cannot answer.</p>{% if may.sources %}<button class="btn btn-sm edit-connector" data-id="{{ x.id }}" type="button">Add credentials</button>{% endif %}</div>
+    {% elif x.last_error %}<div class="fix"><p>{{ x.last_error[:300] }}</p>{% if may.sources %}<button class="btn btn-sm edit-connector" data-id="{{ x.id }}" type="button">Check settings</button>{% endif %}</div>{% endif %}
+    <div class="kv-list">
+      <div><span>Access</span><span>Read-only</span></div>
+      {% if x.config.base_url %}<div><span>Address</span><code>{{ x.config.base_url }}</code></div>{% endif %}
+      {% if x.config.repository %}<div><span>View / repository</span><code>{{ x.config.repository }}</code></div>{% endif %}
+      {% if x.config.index %}<div><span>Index</span><code>{{ x.config.index }}</code></div>{% endif %}
+      {% if x.config.search_path %}<div><span>Search path</span><code>{{ x.config.search_path }}</code></div>{% endif %}
+      {% if x.has_secret %}<div><span>Credentials</span><span>Stored encrypted</span></div>{% endif %}
+    </div>
+    <div class="card-actions">
+      {% if may.sources %}<button class="btn btn-sm{{ ' btn-primary' if x.status != 'connected' and not no_secret }} test-connector" data-id="{{ x.id }}" type="button">{{ 'Test again' if x.last_checked_at else 'Test connection' }}</button>{% endif %}
+      {% if x.enabled %}<a class="btn btn-sm" href="/query">Query Lab</a>{% endif %}
+      {% if may.sources %}<button class="btn btn-sm edit-connector" data-id="{{ x.id }}" type="button">Edit</button>
+      <button class="btn btn-sm btn-ghost-danger delete-connector" data-id="{{ x.id }}" data-name="{{ x.name }}" type="button">Delete</button>{% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+<dialog id="connectorDialog" class="modal drawer modal-wide">
+  <div class="modal-head"><h2 id="connectorDialogTitle">Add data source</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="connectorForm" class="stack">
+      <input type="hidden" name="id">
+      {% set kind_options = [] %}{% for key, meta in CONNECTOR_KINDS.items() %}{% set _ = kind_options.append((key, meta.label, '')) %}{% endfor %}{{ choice('kind', 'Platform', kind_options, id='connectorKind', required=True) }}
+      {# Nothing is preselected. The fields appear for the type that was chosen. #}
+      <div class="stack" data-rest hidden>
+      <div class="field-grid">
+        <label class="field"><span>Display name</span><input name="name" placeholder="e.g. Production SIEM" maxlength="80" required></label>
+      </div>
+      <p class="fineprint" id="connectorKindDesc"></p>
+      <div class="callout" id="crowdstrikeNote" hidden>CrowdStrike requires the <code>NGSIEM: WRITE</code> scope to start a search. Volk uses it only to start and read <code>queryjobs</code>. Use a separate API client with no other write permission.</div>
+      <div id="connectorConfigFields" class="field-grid"></div>
+      <div id="connectorSecretFields" class="field-grid"></div>
+      <p class="fineprint" id="connectorSecretHint"></p>
+      <label class="check-line"><input type="checkbox" name="enabled" checked> <span>Enabled for AI runs and manual queries</span></label>
+      </div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save data source</button></div>
+      <div class="alert alert-danger" id="connectorError" hidden></div>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script id="connectorsData" type="application/json">{{ connectors|tojson }}</script>
+<script id="connectorKinds" type="application/json">{{ CONNECTOR_KINDS|tojson }}</script>
+<script>
+(function () {
+  const data = JSON.parse(document.getElementById('connectorsData').textContent || '[]');
+  const kinds = JSON.parse(document.getElementById('connectorKinds').textContent || '{}');
+  const byId = Object.fromEntries(data.map(c => [String(c.id), c]));
+  const form = document.getElementById('connectorForm');
+  const kindSel = Volk.choice('connectorKind');
+  const cfgWrap = document.getElementById('connectorConfigFields');
+  const secWrap = document.getElementById('connectorSecretFields');
+  const descEl = document.getElementById('connectorKindDesc');
+  const hintEl = document.getElementById('connectorSecretHint');
+  const errEl = document.getElementById('connectorError');
+  function renderFields(kind, existing) {
+    form.querySelector('[data-rest]').hidden = !kind;
+    const meta = kinds[kind] || {}; const cfg = (existing && existing.config) || {};
+    descEl.textContent = meta.description || '';
+    document.getElementById('crowdstrikeNote').hidden = !/^crowdstrike/.test(kind);
+    cfgWrap.innerHTML = '';
+    (meta.config_fields || []).forEach(f => {
+      const lab = document.createElement('label'); lab.className = 'field';
+      const val = cfg[f.key] !== undefined && cfg[f.key] !== null ? cfg[f.key] : (f.default || '');
+      const control = f.multiline
+        ? '<textarea rows="3" data-config="' + Volk.esc(f.key) + '" placeholder="' + Volk.esc(f.placeholder || '') + '">' + Volk.esc(String(val)) + '</textarea>'
+        : '<input data-config="' + Volk.esc(f.key) + '" value="' + Volk.esc(String(val)) + '" placeholder="' + Volk.esc(f.placeholder || '') + '">';
+      lab.innerHTML = '<span>' + Volk.esc(f.label) + '</span>' + control;
+      cfgWrap.appendChild(lab);
+    });
+    secWrap.innerHTML = '';
+    const secFields = meta.secret_fields || [];
+    if (meta.needs_secret) {
+      hintEl.textContent = existing && existing.has_secret ? 'Credentials are already stored encrypted. Leave these blank to keep them; fill a field only to replace.' : 'Credentials are encrypted at rest with the workspace key and never shown again.';
+    } else if (secFields.length) {
+      hintEl.textContent = (existing && existing.has_secret) ? 'Optional credentials are already stored. Leave blank to keep them.' : 'Optional: API key or basic-auth credentials. Encrypted at rest.';
+    } else {
+      hintEl.textContent = 'No credentials are required for this data source.';
+    }
+    const SECRET_LABELS = {api_key: 'API key', username: 'Username', password: 'Password', headers_json: 'Extra headers (JSON, optional; encrypted)'};
+    secFields.forEach(sf => {
+      const lab = document.createElement('label'); lab.className = 'field';
+      const label = SECRET_LABELS[sf] || sf.replace(/_/g, ' ');
+      const placeholder = existing && existing.has_secret ? '•••••••• (leave blank to keep)' : (sf === 'headers_json' ? '{"X-Tenant": "..."}' : 'Enter ' + sf.replace(/_/g, ' '));
+      lab.innerHTML = '<span>' + Volk.esc(label) + '</span><input type="password" autocomplete="new-password" data-secret="' + Volk.esc(sf) + '" placeholder="' + Volk.esc(placeholder) + '">';
+      secWrap.appendChild(lab);
+    });
+  }
+  kindSel.addEventListener('change', () => renderFields(kindSel.value, null));
+  function keepKind(current) {
+    if (!current || kinds[current]) return;
+    const box = document.getElementById('connectorKind').querySelector('div');
+    if (Array.from(box.querySelectorAll('input')).some(i => i.value === current)) return;
+    const lab = document.createElement('label');
+    lab.innerHTML = '<input type="radio" name="kind" value="' + Volk.esc(current) + '"><span>' + Volk.esc(current) + ' (kept)</span>';
+    box.appendChild(lab);
+  }
+  function openForm(c) {
+    form.reset(); errEl.hidden = true;
+    form.querySelector('[name="id"]').value = c ? c.id : '';
+    document.getElementById('connectorDialogTitle').textContent = c ? 'Edit data source' : 'Add data source';
+    form.querySelector('[name="name"]').value = c ? c.name : '';
+    if (c) keepKind(c.kind);
+    kindSel.value = c ? c.kind : '';
+    form.querySelector('[name="enabled"]').checked = c ? !!c.enabled : true;
+    renderFields(kindSel.value, c);
+    window.Volk.openDialog('connectorDialog');
+  }
+  document.querySelectorAll('.add-connector').forEach(b => b.addEventListener('click', () => openForm(null)));
+  document.querySelectorAll('.edit-connector').forEach(b => b.addEventListener('click', () => openForm(byId[b.dataset.id])));
+  document.querySelectorAll('.test-connector').forEach(b => b.addEventListener('click', async () => {
+    const label = b.textContent; b.disabled = true; b.textContent = 'Testing…';
+    try { const r = await Volk.api('/api/connectors/' + b.dataset.id + '/test', 'POST', {}); Volk.toast(r.ok ? 'The source answered.' : 'The test failed. The reason is on the card.', r.ok ? 'ok' : 'err'); setTimeout(() => location.reload(), 900); }
+    catch (e) { Volk.toast(e.message, 'err'); b.disabled = false; b.textContent = label; }
+  }));
+  document.querySelectorAll('.delete-connector').forEach(b => b.addEventListener('click', async () => {
+    if (!await Volk.confirm('Delete data source?', '"' + b.dataset.name + '" and its stored credentials will be removed.', 'Delete', true)) return;
+    try { await Volk.api('/api/connectors/' + b.dataset.id, 'DELETE'); location.reload(); } catch (e) { Volk.toast(e.message, 'err'); }
+  }));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); errEl.hidden = true;
+    const id = form.querySelector('[name="id"]').value;
+    const config = id ? Object.assign({}, (byId[id] || {}).config || {}) : {};
+    form.querySelectorAll('[data-config]').forEach(el => { config[el.dataset.config] = el.value; });
+    const secret = {}; form.querySelectorAll('[data-secret]').forEach(el => { if (el.value) secret[el.dataset.secret] = el.value; });
+    const payload = { name: form.querySelector('[name="name"]').value || '', kind: kindSel.value, enabled: form.querySelector('[name="enabled"]').checked, config };
+    if (Object.keys(secret).length) payload.secret = secret;
+    try {
+      if (id) await Volk.api('/api/connectors/' + id, 'POST', payload); else await Volk.api('/api/connectors', 'POST', payload);
+      Volk.closeDialog('connectorDialog'); Volk.toast('Data source saved.', 'ok'); setTimeout(() => location.reload(), 450);
+    } catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
+  });
+})();
+</script>
+{% endblock %}

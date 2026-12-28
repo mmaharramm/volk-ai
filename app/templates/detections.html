@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Detections{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Detections</h1>
+    <p class="lede">Rules drafted from your cases. Deployment is manual.</p>
+  </div>
+</section>
+
+<div class="list-bar">
+  <form class="filters list-tools" id="tools">
+    <label class="field-inline search-field">{{ icon("search") }}<span class="sr-only">Search detections</span><input type="search" name="q" placeholder="Search title, summary or case"></label>
+    <label class="field-inline"><span>Status</span><select name="status"><option value="">Any</option>{% for k, v in DETECTION_STATUSES.items() %}<option value="{{ k }}">{{ v.split(' — ')[0] }}</option>{% endfor %}</select></label>
+    <label class="field-inline"><span>Type</span><select name="type"><option value="">Any</option>{% for k, v in DETECTION_OUTPUT_TYPES.items() %}<option value="{{ k }}">{{ v.label }}</option>{% endfor %}</select></label>
+    <span class="small" id="caseNote" hidden></span>
+    <button class="btn btn-xs" type="button" id="clearBtn" hidden>Clear filters</button>
+  </form>
+</div>
+
+<div class="split is-live" id="split">
+  <div>
+    <div class="card split-list" id="list"><div class="loading-row"><div class="spinner sm"></div> Loading…</div></div>
+    <div class="pager" id="pager" hidden></div>
+    <p class="fresh" id="fresh"></p>
+  </div>
+  <section class="card split-detail" id="detail" aria-label="Selected detection" tabindex="-1" hidden></section>
+</div>
+<div class="card empty" id="nothing" hidden></div>
+
+<dialog id="detGlobalDialog" class="modal drawer" aria-labelledby="detGlobalTitle">
+  <div class="modal-head"><h2 id="detGlobalTitle">Decide on a detection</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <p><strong id="detGlobalName"></strong></p>
+    <p class="muted" id="detGlobalText"></p>
+    <form id="detGlobalForm" class="stack">
+      <input type="hidden" name="detection_id"><input type="hidden" name="status">
+      <label class="field"><span>Note <em id="noteStar">*</em></span><textarea name="note" rows="4" maxlength="1000" placeholder="What did you check? Field names, test results, known tuning risks."></textarea></label>
+      <div class="alert alert-danger" id="detGlobalError" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary" id="detGlobalSubmit">Save</button></div>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, $ = (id) => document.getElementById(id), SIZE = 25, KEYS = ['status', 'type', 'q', 'case_id'];
+  const TYPES = {{ DETECTION_OUTPUT_TYPES|tojson }}, STATES = {{ DETECTION_STATUSES|tojson }};
+  const ACTIONS = [['approved_for_deployment', 'Approve for manual deployment'], ['in_review', 'Mark in review'], ['tuning', 'Needs tuning'], ['rejected', 'Reject']];
+  const url = new URLSearchParams(location.search), narrow = window.matchMedia('(max-width: 980px)'), f = {}, tools = $('tools'), dlg = $('detGlobalDialog'), form = $('detGlobalForm');
+  KEYS.forEach(k => { f[k] = url.get(k) || ''; });
+  let page = parseInt(url.get('page'), 10) || 1, chosen = url.get('open') || '', rows = [], turn = 0, asked = 0, drawn = '', current = null;
+  const typeName = (x) => (TYPES[x.type] || {}).label || x.type, stateName = (s) => (STATES[s] || s).split(' — ')[0];
+  const at = (t) => esc(V.utc(t).slice(0, 16)) + ' UTC';
+  const qs = (extra) => { const p = new URLSearchParams(); Object.entries(Object.assign({}, f, extra)).forEach(([k, v]) => { if (v) p.set(k, v); }); return p.toString(); };
+  const caseHref = (x) => (x.case_kind === 'incident' ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id) + '#panel-detections';
+  function address() { const q = qs({ page: page > 1 ? page : '', open: chosen }); history.replaceState(null, '', location.pathname + (q ? '?' + q : '')); }
+
+  function html(x) {
+    const past = ((x.validation || {}).review_history || []).slice().reverse();
+    return '<div class="finding-id"><span class="status-pill det-' + esc(x.status) + '">' + esc(stateName(x.status)) + '</span><span class="mono">' + esc(x.id) + '</span></div>' +
+      '<h2>' + esc(x.title) + '</h2><p class="muted small">' + (x.case_id ? '<a href="' + caseHref(x) + '">' + esc(x.case_title || x.case_id) + '</a>, ' : '') + 'created ' + at(x.created_at) + '</p>' +
+      (x.summary ? '<p class="finding-summary">' + esc(x.summary) + '</p>' : '') +
+      '<dl class="finding-facts"><div><dt>Type</dt><dd>' + esc(typeName(x)) + '</dd></div><div><dt>Platform</dt><dd>' + esc(x.target_platform || 'Not stated') + '</dd></div><div><dt>Language</dt><dd>' + esc(x.language || 'Not stated') + '</dd></div></dl>' +
+      '<section class="decide"><h3>Rule</h3><pre class="code-block" tabindex="0" aria-label="Rule code">' + esc(x.rule_text || 'No rule text stored.') + '</pre></section>' +
+      '<section class="decide"><h3>Decision</h3>' + (past.length ? past.map(h => '<div class="rule-row"><div><strong>' + esc(stateName(h.status)) + '</strong><small>' + at(h.at) + ', ' + esc(h.approver || h.by || 'unknown') + (h.approver && h.approver_role ? ' (' + esc(h.approver_role) + ')' : '') + '</small>' + (h.note ? '<small>' + esc(h.note) + '</small>' : '') + '</div></div>').join('') : '<p class="muted small">Nobody has reviewed this draft yet.</p>') +
+      '<div class="card-actions">' + ACTIONS.filter(a => a[0] !== x.status).map(a => '<button class="btn btn-sm' + (a[0] === 'approved_for_deployment' ? ' btn-primary' : '') + '" type="button" data-review="' + a[0] + '">' + a[1] + '</button>').join('') + '</div></section>';
+  }
+  function mark(id) { document.querySelectorAll('#list .split-item').forEach(b => { if (b.dataset.id === id && !narrow.matches) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); }); }
+  // The rule is read for the chosen detection only.
+  async function show(id, moved, stamp) {
+    const mine = ++asked, d = $('detail'), small = narrow.matches;
+    mark(id); d.hidden = small;
+    if (small && !moved) return;
+    if (!small && stamp && drawn === id + stamp) return;
+    let x;
+    try { x = (await V.api('/api/detections/' + encodeURIComponent(id))).detection; }
+    catch (e) {
+      if (mine !== asked) return;
+      if (moved) V.toast(e.message, 'err');
+      if (!small) { drawn = ''; d.innerHTML = '<div class="alert alert-danger">Could not load this detection. ' + esc(e.message) + '</div>'; }
+      return;
+    }
+    if (mine !== asked) return;
+    current = x;
+    const body = '<div class="finding-card">' + html(x) + '</div>';
+    if (small) { V.reader(x.id, body); return; }
+    drawn = x.id + x.updated_at; d.innerHTML = body; d.scrollTop = 0;
+  }
+  async function load() {
+    const mine = ++turn;
+    ['q', 'status', 'type'].forEach(k => { if (tools[k] !== document.activeElement) tools[k].value = f[k]; });
+    $('clearBtn').hidden = !KEYS.some(k => f[k]);
+    $('caseNote').hidden = !f.case_id; $('caseNote').textContent = f.case_id ? 'Case ' + f.case_id : '';
+    let r;
+    try {
+      const get = () => V.api('/api/detections?page_size=' + SIZE + '&' + qs({ page: page }));
+      r = await get();
+      if (mine !== turn) return;
+      if (page > r.pages) { page = r.pages; r = await get(); }
+    } catch (e) { if (mine === turn) { $('fresh').textContent = ''; $('list').querySelectorAll('.load-error, .loading-row').forEach(x => x.remove()); $('list').insertAdjacentHTML('afterbegin', '<div class="alert alert-danger load-error">Could not load detections. ' + esc(e.message) + '</div>'); } return; }
+    if (mine !== turn) return;
+    rows = r.detections; address(); V.fresh($('fresh'), r.generated_at);
+    $('split').hidden = !rows.length; $('nothing').hidden = !!rows.length;
+    if (!rows.length) {
+      drawn = ''; $('list').innerHTML = '';
+      $('nothing').innerHTML = '<span class="empty-mark">' + V.icon(KEYS.some(k => f[k]) ? 'filter' : 'detection') + '</span>' + (KEYS.some(k => f[k]) ? '<h2>No matching detections</h2><p class="muted">Clear a filter to see more.</p>' : '<h2>No detections yet</h2><p class="muted">Drafts appear here when a hunt or incident confirms a behaviour.</p><a class="btn btn-primary" href="/hunts">Go to hunts</a>');
+      return;
+    }
+    const held = document.activeElement && document.activeElement.closest('#list .split-item') ? document.activeElement.dataset.id : '';
+    $('list').innerHTML = rows.map(x => '<button class="split-item no-dot" type="button" data-id="' + esc(x.id) + '"><span><b>' + esc(x.title) + '</b><small>' + esc(stateName(x.status)) + ', ' + esc(typeName(x)) + '</small><small class="muted">' + esc(x.case_title || x.case_id) + '</small></span></button>').join('');
+    if (held) { const b = Array.from($('list').children).find(e => e.dataset.id === held); if (b) b.focus(); }
+    $('pager').hidden = r.pages < 2;
+    $('pager').innerHTML = '<span>' + r.total + ' detections, page ' + page + ' of ' + r.pages + '</span><button class="btn btn-xs" type="button" data-p="-1"' + (page < 2 ? ' disabled' : '') + '>Previous</button><button class="btn btn-xs" type="button" data-p="1"' + (page >= r.pages ? ' disabled' : '') + '>Next</button>';
+    const x = rows.find(r => r.id === chosen);
+    if (x || !chosen) await show((x || rows[0]).id, false, (x || rows[0]).updated_at);
+  }
+  const change = () => { page = 1; chosen = ''; load(); };
+  let timer;
+  tools.addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); f.q = tools.q.value.trim(); change(); });
+  tools.q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { f.q = tools.q.value.trim(); change(); }, 250); });
+  ['status', 'type'].forEach(k => tools[k].addEventListener('change', () => { f[k] = tools[k].value; change(); }));
+  $('clearBtn').addEventListener('click', () => { KEYS.forEach(k => { f[k] = ''; }); tools.reset(); change(); tools.q.focus(); });
+  $('list').addEventListener('click', (e) => { const b = e.target.closest('.split-item'); if (b) { chosen = b.dataset.id; address(); show(chosen, true); } });
+  $('pager').addEventListener('click', (e) => { const b = e.target.closest('[data-p]'); if (b) { page += +b.dataset.p; chosen = ''; load(); window.scrollTo(0, 0); } });
+  narrow.addEventListener('change', () => { drawn = ''; if (rows.length) show(chosen || rows[0].id, false); });
+
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-review]'); if (!b || !current) return;
+    const st = b.dataset.review, yes = st === 'approved_for_deployment';
+    form.reset(); form.querySelectorAll('.field-error').forEach(x => x.remove()); form.querySelectorAll('[aria-invalid]').forEach(x => x.removeAttribute('aria-invalid')); $('detGlobalError').hidden = true;
+    form.elements.detection_id.value = current.id; form.elements.status.value = st;
+    $('detGlobalName').textContent = current.title; $('detGlobalTitle').textContent = b.textContent;
+    $('noteStar').hidden = !yes;
+    form.elements.note.required = yes;
+    $('detGlobalSubmit').textContent = yes ? 'Approve for manual deployment' : 'Save';
+    $('detGlobalText').textContent = yes ? 'Note what you checked. This only records your decision; it does not deploy anything.' : 'Record your decision, with a short note if it helps.';
+    if ($('appModal').open) V.closeDialog('appModal');
+    V.openDialog('detGlobalDialog');
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); const err = $('detGlobalError'), btn = $('detGlobalSubmit'), fd = new FormData(form), id = fd.get('detection_id'); err.hidden = true; btn.disabled = true;
+    try {
+      await V.api('/api/detections/' + encodeURIComponent(id) + '/status', 'POST', { status: fd.get('status'), note: fd.get('note') || '' });
+      V.closeDialog('detGlobalDialog'); V.toast('Decision saved.', 'ok');
+      chosen = id; drawn = ''; await load(); await show(id, false);
+      if (!$('detail').hidden) $('detail').focus({ preventScroll: true });
+    } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    btn.disabled = false;
+  });
+  document.addEventListener('volk:reconnected', load);
+  const want = chosen;
+  // A linked detection can be on another page of the list.
+  load().then(() => { if (want && (narrow.matches || !rows.some(x => x.id === want))) show(want, true); });
+  setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) load(); }, 30000);
+})();
+</script>
+{% endblock %}

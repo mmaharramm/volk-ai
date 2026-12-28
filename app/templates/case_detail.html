@@ -1,0 +1,1172 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, choice, source_state, few %}
+{% set is_hunt = kind == 'hunt' %}
+{% set base_url = '/hunts/' + case.id if is_hunt else '/incidents/' + case.id %}
+{% set data = case.data %}
+{% set last_run = runs[0] if runs else none %}
+{% set live_run_id = last_run.id if last_run and last_run.status == 'running' else '' %}
+{% set last_outcome = (last_run.data or {}).get('run_outcome', '') if last_run else '' %}
+{% block title %}{{ case.id }} · {{ case.title }}{% endblock %}
+{% block content %}
+{% set clear = all_clear %}
+{# Handed over is not confirmed: red only when a person called it a threat. #}
+{% set tone = {'threat': 'plain' if case.outcome == 'escalated' and not clear.confirmed else 'bad', 'no': 'warn', 'person': 'plain' if case.outcome else 'warn'}.get(clear.verdict, 'plain') %}
+{% set undecided = findings|selectattr('finding_id', 'defined')|selectattr('finding_id')|rejectattr('human_disposition')|rejectattr('handed_to')|list %}
+{% set to_review = undecided|rejectattr('status', 'equalto', 'ruled_out')|list %}
+{% set worst = namespace(level='') %}{% for s in ['critical', 'high', 'medium', 'low', 'info'] if not worst.level and to_review|selectattr('severity', 'equalto', s)|list %}{% set worst.level = s %}{% endfor %}
+{% set host_checks = [] %}{% set worst_hosts = namespace(h=none, n=0) %}
+{% for q in clear.searched %}{% set found = q.checks|selectattr('name', 'equalto', 'scope')|list %}{% set _ = host_checks.append(found[0].status if found else 'none') %}
+{% if q.hosts and q.hosts.known %}{% set worst_hosts.n = worst_hosts.n + 1 %}{% if not worst_hosts.h or q.hosts.reporting * worst_hosts.h.known < worst_hosts.h.reporting * q.hosts.known %}{% set worst_hosts.h = q.hosts %}{% endif %}{% endif %}{% endfor %}
+{% macro state(checks, good='Verified', missing='Not checked') %}
+{%- set st = checks|map(attribute='status')|list -%}
+{%- if not st %}<span class="check-state">{{ icon("circle") }}{{ missing }}</span>
+{%- elif 'fail' in st %}<span class="check-state bad">{{ icon("close") }}{{ 'Failed' }}</span>
+{%- elif 'pass' in st and st|unique|list|length == 1 %}<span class="check-state ok">{{ icon("check") }}{{ good }}</span>
+{%- else %}<span class="check-state warn">{{ icon("info") }}Unknown</span>{% endif -%}
+{% endmacro %}
+<section class="case-head">
+  <div class="case-head-main">
+    <div class="crumbs">
+      <a href="{{ '/hunts' if is_hunt else '/incidents' }}">{{ 'Hunt' if is_hunt else 'Incident' }}</a>
+      <span class="mono">{{ case.id }}</span>
+      <span>{{ 'Closed' if case.status == 'closed' else 'Open' }}</span>
+      {% if is_hunt %}<span title="{{ case.band.label if case.band else '' }}">Priority {{ case.priority_score }}/12</span><span>{{ case.hunt_type_label }}</span>
+      {% else %}<span class="sev sev-{{ case.severity or 'medium' }}">{{ case.severity_label }}</span>{% endif %}
+      <span>{{ case.owner or 'Unassigned' }}</span>
+      <span>Last {{ data.time_range or '7d' }}</span>
+      {% if source_hunt_id %}<a href="/hunts/{{ source_hunt_id }}">From {{ source_hunt_id }}</a>{% endif %}
+      {% if escalated_to %}<a href="/incidents/{{ escalated_to }}">Escalated to {{ escalated_to }}</a>{% endif %}
+    </div>
+    <h1>{{ case.title }}</h1>
+  </div>
+  <div class="case-head-actions">
+    {% if case.status == 'open' %}
+    {# Several models and no default: the server cannot choose, a person can. #}
+    {% set no_default = providers|length > 1 and not providers|selectattr('is_default')|list %}
+    {% if no_default %}<span class="needs-provider">No default model is set. <a href="/providers">Choose one under Models</a>, or pick a model for this run with the arrow.</span>{% endif %}
+    {% if not providers %}<span class="needs-provider">Requires an AI provider. <a href="/providers">Add one under Models</a><br>You can also work this case by hand: query, finding, plan and report.</span>{% endif %}
+    <span class="split-btn"><button class="btn btn-primary" id="runWorkflowBtn" type="button" data-case="{{ case.id }}"{% if not providers or no_default or ai_paused %} disabled{% endif %}>{{ icon("play") }} {{ 'Run hunt' if is_hunt else 'Run investigation' }}</button><button class="btn btn-primary" id="runOptionsBtn" type="button" aria-haspopup="dialog" aria-label="Run with options: focus, model, data source and skills" title="Run with options (focus, model, data source, skills)"{% if not providers or ai_paused %} disabled{% endif %}>{{ icon("chevron-down") }}</button></span>
+    <button class="btn" id="editCaseBtn" type="button">Edit</button>
+    {% if is_hunt and not escalated_to and findings %}
+    <button class="btn btn-warn" id="escalateBtn" type="button" data-case="{{ case.id }}">Escalate to IR</button>
+    {% endif %}
+    <button class="btn" id="closeCaseBtn" type="button" data-case="{{ case.id }}">Close case</button>
+    {% else %}
+    <span class="closed-stamp">Closed{% if closure %}{% if closure.by and closure.by != 'local-analyst' %} by {{ closure.by }}{% endif %}{% if closure.at %}, {{ closure.at[:16].replace('T', ' ') }} UTC{% endif %}{% endif %}</span>
+    <button class="btn" id="reopenBtn" type="button">Reopen</button>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card run-panel" id="runPanel" aria-label="AI run progress" hidden>
+  <div class="card-head">
+    <div><h2 id="runTitle">AI run in progress</h2><span class="fresh" id="runMeta"></span></div>
+    <button class="btn btn-sm" id="runStopBtn" type="button">Stop run</button>
+  </div>
+  <ol class="run-steps" id="runSteps">
+    <li data-stage="plan"><strong>Plan</strong><span>Waiting</span></li>
+    <li data-stage="collect"><strong>Collect evidence</strong><span>Waiting</span></li>
+    <li data-stage="analyse"><strong>Analyse</strong><span>Waiting</span></li>
+    <li data-stage="report"><strong>Write report</strong><span>Waiting</span></li>
+  </ol>
+  <div class="run-exploration" id="runExploration" hidden>
+    <div class="run-exploration-head"><h3>Exploration graph</h3><span class="muted small">Updates while the hunt runs</span></div>
+    <div id="runExplorationGraph" class="xg-host" aria-label="Exploration graph during the run"><p class="muted">Loading…</p></div>
+  </div>
+  <ul class="run-log" id="runLog" aria-live="polite" tabindex="0" aria-label="Run activity"></ul>
+  <p class="fineprint">You can leave this page. The run continues.</p>
+</section>
+
+{% if last_run and not live_run_id and last_outcome and last_outcome != 'complete' %}
+{% set notes = {
+  'partial': ['The last AI run is incomplete.', 'Some queries failed or were only partly searched, or Volk corrected a conclusion that the evidence did not support. Treat missing results as unknown, not as clean.'],
+  'no_data': ['The last AI run got no data back.', 'This does not mean the systems are clean. A quiet network, a wrong field name and a dead sensor all look the same. Check that the data source reported data in this time range.'],
+  'invalid_model_output': ['The AI model gave an unusable answer.', 'No conclusions were drawn from it. Test the provider or try another model.'],
+  'budget_reached': ['The last AI run stopped at a limit.', 'Its results are incomplete. Narrow the scope, or raise the limit named here.'],
+  'cancelled': ['The last AI run was stopped by a person.', 'Evidence collected before that was kept; the analysis is incomplete.'],
+  'interrupted': ['The last AI run was cut off by a server restart.', 'Its results may be incomplete. Run it again.']
+}.get(last_outcome, ['The last AI run failed.', 'Its results may be incomplete.']) %}
+<div class="outcome-banner {{ 'bad' if last_outcome not in ['partial', 'cancelled', 'budget_reached'] else '' }}" id="outcomeBanner">
+  <div><strong>{{ notes[0] }}</strong><p>{{ notes[1] }}{% if last_run.error %} <span class="muted">{{ last_run.error[:240] }}</span>{% endif %}</p></div>
+  <button class="btn btn-sm run-replay" data-run="{{ last_run.id }}" type="button">See what happened</button>
+</div>
+{% endif %}
+{% if is_hunt and not case.outcome and data.outcome_withdrawn %}
+<div class="outcome-banner bad" id="withdrawnBanner">
+  <div><strong>The benign outcome was withdrawn. Decide again.</strong><p>{{ data.outcome_withdrawn.reason }}</p></div>
+  <button type="button" class="btn" id="decideAgain">Record outcome</button>
+</div>
+{% endif %}
+<section class="case-strip" id="assuranceBanner" aria-label="Case status">
+  <div class="strip-cells">
+    <div class="strip-main {{ tone if not live_run_id else 'plain' }}">
+      <h2 class="strip-label">Assessment</h2>
+      {% if live_run_id %}<strong>Not assessed</strong><p>An AI run is working on this case.</p>
+      {% else %}<strong>{{ clear.label }}</strong><p>{{ clear.headline }}</p>{% endif %}
+    </div>
+    <div><span class="strip-label">Assessed through</span><b>{{ clear.assessed_through or ('Not assessed' if clear.verdict == 'unchecked' else 'Not available') }}</b></div>
+    <div><span class="strip-label">Hosts reporting</span>
+      {% if worst_hosts.h %}<b>{{ worst_hosts.h.reporting }} of {{ worst_hosts.h.known }}</b>
+      {% elif not host_checks %}<b>Not checked</b>
+      {% elif 'fail' in host_checks %}<b>Hosts missing</b>
+      {% elif host_checks|unique|list == ['pass'] %}<b>Verified</b>
+      {% elif host_checks|unique|list == ['none'] %}<b>Not checked</b>
+      {% else %}<b>Unknown</b>{% endif %}
+      {% if worst_hosts.h and host_checks|length > 1 %}<small>Of the computers seen before. Lowest value, measured in {{ worst_hosts.n }} of {{ host_checks|length }} searches</small>{% elif worst_hosts.h %}<small>Of the computers seen before</small>{% elif host_checks %}<small>Verified in {{ host_checks|select('equalto', 'pass')|list|length }} of {{ host_checks|length }} search{{ '' if host_checks|length == 1 else 'es' }}</small>{% endif %}</div>
+    <div><span class="strip-label">Next action</span>
+      {% if case.status == 'closed' %}<b>None</b><small>Case is closed</small>
+      {% elif live_run_id %}<b>Wait for the AI run</b>
+      {% elif to_review %}{% set top = to_review|selectattr('severity', 'equalto', worst.level)|list|length if worst.level else to_review|length %}<button class="link-btn" type="button" data-jump-tab="findings">Review {{ top }} {{ {'critical': 'critical ', 'high': 'high-severity ', 'medium': 'medium-severity ', 'low': 'low-severity '}.get(worst.level, '') }}finding{{ '' if top == 1 else 's' }}</button>
+        {% if undecided|length > top %}<small>Then {{ undecided|length - top }} more to decide</small>{% endif %}
+      {% elif undecided %}<button class="link-btn" type="button" data-jump-tab="findings">Decide {{ undecided|length }} remaining finding{{ '' if undecided|length == 1 else 's' }}</button>
+      {% elif not runs and not providers %}<a href="/providers">Add an AI model</a>
+      {% elif not runs %}<b>{{ 'Run hunt' if is_hunt else 'Run investigation' }}</b>
+      {% elif case.phase == 'report' %}<button class="link-btn" type="button" data-open-close>Close case</button>
+      {% elif escalated_to and findings|selectattr('handed_to')|list %}<a href="/incidents/{{ escalated_to }}#panel-findings">Continue in {{ escalated_to }}</a>
+      {% elif can_advance %}<b>Advance to {{ phases[current_index + 1].label }}</b>
+      {% else %}<b>Complete the stage gate</b>{% endif %}</div>
+  </div>
+  <div class="strip-stage">
+    <div class="stepper" role="group" aria-label="Case stages" tabindex="0">
+      {% for p in phases %}
+      <span class="stepper-item {{ 'done' if loop.index0 < current_index else ('current' if loop.index0 == current_index else '') }}" title="{{ p.method }}"{% if loop.index0 == current_index %} aria-current="step"{% endif %}>{{ p.name }}{% if loop.index0 < current_index %}<span class="sr-only"> (done)</span>{% endif %}</span>
+      {% endfor %}
+    </div>
+    {% if case.status == 'open' and case.phase != 'report' %}
+    <div class="gate-bar">
+      <div class="gate-checks" role="group" aria-label="Gate for leaving {{ phases[current_index].label }}">
+        {% for g in gates %}
+        <span class="gate-check {{ 'ok' if g.ok else 'blocked' }}" title="{{ g.hint }}">{% if g.ok %}{{ icon("check") }}<span class="sr-only">Met: </span>{% else %}{{ icon("circle") }}<span class="sr-only">Open: </span>{% endif %}{{ g.label }}</span>
+        {% endfor %}
+      </div>
+      {% if can_advance %}
+      <button class="btn btn-sm advancePhaseBtn" type="button" data-case="{{ case.id }}" data-next="{{ next_phase_id }}" data-kind="{{ kind }}" data-has-escalation="{{ '1' if escalated_to else '0' }}">Advance to {{ phases[current_index + 1].label }}</button>
+      {% else %}
+      <span class="muted small gate-reason">{{ gate_message }}</span>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+{% if skill_hints %}
+<div class="callout callout-quiet skill-hint" role="note" aria-label="Optional skills">
+  <p><strong>Optional.</strong> {{ 'A default skill fits' if skill_hints|length == 1 else 'Default skills fit' }} this case and {{ 'is' if skill_hints|length == 1 else 'are' }} switched off. {% if may_configure %}A skill that is switched on helps to plan every new run with its technique.{% else %}An admin can switch {{ 'it' if skill_hints|length == 1 else 'them' }} on.{% endif %}</p>
+  <ul>{% for h in skill_hints %}<li><span><a href="/skills?open={{ h.id|urlencode }}">{{ h.name }}</a>{% if h.needs %} <span class="muted">Needs: {{ h.needs }}</span>{% endif %}</span>{% if may_configure %}<button class="btn btn-xs" type="button" data-skill-on="{{ h.id }}">Switch on<span class="sr-only"> {{ h.name }}</span></button>{% endif %}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% macro late_rows(items) %}<ul class="late-list">{% for x in items %}<li><strong>{{ x.title }}</strong><small>{{ x.source or 'Source not recorded' }}, {{ x.row_count }} row{{ '' if x.row_count == 1 else 's' }}, {{ (x.at or '')[:16].replace('T', ' ') }} UTC{% if x.by and x.by != 'local-analyst' %}, {{ x.by }}{% endif %}</small>{% for w in x.warnings or [] %}<p class="late-warn">{{ w }}</p>{% endfor %}{% if x.query %}<details class="more"><summary>Query</summary><pre class="code-block">{{ x.query }}</pre></details>{% endif %}</li>{% endfor %}</ul>{% endmacro %}
+{% set late = data.late_results or [] %}{% set waiting_late = late|rejectattr('lost', 'defined')|list %}{% set lost_late = late|selectattr('lost', 'defined')|list %}
+{% if waiting_late and case.status == 'closed' %}
+<div class="callout callout-danger" id="lateResults" role="note">
+  <p><strong>{{ waiting_late|length }} result{{ ' arrived' if waiting_late|length == 1 else 's arrived' }} after the case was closed.</strong> {{ 'It is' if waiting_late|length == 1 else 'They are' }} not part of the case or its report.</p>
+  {{ late_rows(waiting_late) }}
+  <button class="btn btn-sm" type="button" data-open-reopen="{{ 'A search result' if waiting_late|length == 1 else 'Search results' }} arrived after the case was closed.">Reopen and add</button>
+</div>
+{% endif %}
+{% if lost_late %}
+<div class="callout callout-danger" id="lostResults" role="note">
+  <p><strong>{{ lost_late|length }} late result{{ '' if lost_late|length == 1 else 's' }} could not be added.</strong> The stored copy is missing or was changed. Run the search again.</p>
+  {{ late_rows(lost_late) }}
+</div>
+{% endif %}
+<div class="tabs" role="tablist" aria-label="Case sections">
+  <button class="tab-btn active" data-tab="assessment">Assessment</button>
+  <button class="tab-btn" data-tab="findings">Findings <span class="tab-count">{{ findings|length }}</span></button>
+  <button class="tab-btn" data-tab="evidence">Evidence <span class="tab-count">{{ evidence|length }}</span></button>
+  <button class="tab-btn" data-tab="exploration">Exploration</button>
+  <button class="tab-btn" data-tab="ask">Ask{% if data.qa %} <span class="tab-count" id="qaCount">{{ data.qa|length }}</span>{% else %}<span class="tab-count" id="qaCount" hidden>0</span>{% endif %}</button>
+  <button class="tab-btn" data-tab="activity">Activity</button>
+  <button class="tab-btn" data-tab="report">Report</button>
+</div>
+
+<!-- ============================================================ ASSESSMENT -->
+<section class="tab-panel active" id="panel-assessment" data-panel="assessment">
+  <div class="tab-grid">
+    <div class="stack">
+      {% if is_hunt and data.reported_text %}
+      <div class="card" id="reportedText">
+        <div class="card-head">
+          <div><h2>Reported to Volk</h2><p class="muted small">{% if data.reported_by %}{{ data.reported_by }}{% else %}Someone{% endif %}{% if data.reported_at %}, {{ data.reported_at[:16].replace('T', ' ') }} UTC{% endif %}</p></div>
+        </div>
+        <p class="plan-text">{{ data.reported_text }}</p>
+        {% if not data.hypothesis or not data.disproving_condition %}
+        <p class="fineprint">This is the original report. Complete the hypothesis statement and disproving condition with Edit before the hunt can move past Intake.</p>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% if is_hunt and (data.outcome_recommendation or case.outcome == 'escalated') %}
+      <div class="card recommendation-card">
+        <div class="rec-head">
+          <div><h2 class="label-title">{{ "AI recommendation" if case.outcome else "AI recommendation, awaiting human decision" }}</h2>
+            <p class="rec-value">Recommended: {% if data.outcome_recommendation == 'escalated' %}escalate to incident response{% elif data.outcome_recommendation %}{{ OUTCOMES.get(data.outcome_recommendation, {}).get('label', data.outcome_recommendation) }}{% else %}Escalated to Incident Response{% endif %}</p>
+          </div>
+          {% if data.severity_recommendation %}<span class="sev sev-{{ data.severity_recommendation }}">{{ SEVERITIES.get(data.severity_recommendation, data.severity_recommendation) }}</span>{% endif %}
+        </div>
+        <p class="muted">{{ OUTCOMES.get(data.outcome_recommendation, {}).get('action', '') }}</p>
+        {% if case.status == 'open' and not can_advance %}
+        <div class="rec-actions">
+          {% if case.phase == 'execute' %}
+          <button class="btn advancePhaseBtn" type="button" data-case="{{ case.id }}" data-next="act" data-kind="{{ kind }}" data-has-escalation="{{ '1' if escalated_to else '0' }}">Advance to Action</button>
+          <span class="muted small">{{ gate_message }}</span>
+          {% elif case.phase == 'act' and not escalated_to %}
+          <button class="btn advancePhaseBtn" type="button" data-case="{{ case.id }}" data-next="report" data-kind="{{ kind }}">Advance to Reporting</button>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% set hid = data.hidden or {} %}
+      {% if hid.hidden or hid.not_hidden %}
+      <div class="card" id="hiddenSecrets">
+        <div class="card-head">{% set team = (hid.kinds or {}).get('team secret', 0) %}<h2>{{ 'Hidden values in this case' if team else 'Passwords and keys in this case' }}</h2></div>
+        {% if hid.hidden %}<p>Volk hid <strong>{{ hid.hidden }} value{{ '' if hid.hidden == 1 else 's' }}</strong> from the AI in the last run{% if hid.hidden > 1 %}, {{ hid.different }} of them different{% endif %}: {% for kind, n in hid.kinds.items() %}{{ kind }} ({{ n }}){{ ', ' if not loop.last }}{% endfor %}. The stored evidence is unchanged.{% if hid.hidden > team %} <strong>Change {{ 'the' if team else 'these' }} passwords and keys,</strong> because anyone who can read the logs or this case can see them.{% endif %}{% if team %} Team secrets come from <a href="/settings#own-patterns">your team's own list</a>.{% endif %}</p>{% endif %}
+        {% if hid.not_hidden %}<div class="fix"><p><strong>{{ hid.not_hidden }} value{{ ' was' if hid.not_hidden == 1 else 's were' }} sent to the AI.</strong> {{ 'It stands' if hid.not_hidden == 1 else 'They stand' }} in the place of a secret but {{ 'looks' if hid.not_hidden == 1 else 'look' }} like an attack, so Volk did not hide {{ 'it' if hid.not_hidden == 1 else 'them' }}. Check whether {{ 'it is a real secret' if hid.not_hidden == 1 else 'they are real secrets' }}.</p></div>{% endif %}
+        {% if hid.records %}
+        <details class="more"{% if hid.records|length < 4 %} open{% endif %}><summary>Where they are{% if hid.records|length >= 50 %} (first 50 records){% endif %}</summary>
+          <ul>{% for r in hid.records %}<li><button class="ev-link mono" data-evidence="{{ r.evidence_id }}" type="button">{{ r.evidence_id }}</button> {{ r.title or '' }}: {% if r.hidden %}{{ r.hidden }} hidden{% endif %}{% if r.hidden and r.not_hidden %}, {% endif %}{% if r.not_hidden %}<strong>{{ r.not_hidden }} sent to the AI</strong>{% endif %}</li>{% endfor %}</ul>
+        </details>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {# "No open limitation" needs a finished run and nothing that speaks against the outcome. Silence is never an all-clear. #}
+      {% set finished = namespace(run=false) %}{% for r in runs if r.status == 'completed' and ((r.data or {}).get('run_outcome') or 'complete') == 'complete' %}{% set finished.run = true %}{% endfor %}
+      {% set against = (data.outcome_override or {}).get('reasons') or [] %}
+      <div class="card" id="limitations">
+        <div class="card-head"><h2>Limitations</h2>{% if clear.points %}<span class="muted small">{{ clear.points }} open</span>{% endif %}</div>
+        {% if clear.not_seen %}<ul class="limits">{% for r in clear.not_seen %}<li>{{ r }}</li>{% endfor %}</ul>
+        {% elif clear.verdict == 'unchecked' %}<p class="muted">Not assessed yet. No search has been checked.</p>
+        {% elif against %}<ul class="limits">{% for r in against %}<li>{{ r }}</li>{% endfor %}</ul>
+        {% elif not finished.run %}<p class="muted">{{ 'No AI run has finished its search in this case.' if runs else 'No AI run has checked this case.' }}</p>
+        {% else %}<p class="muted">No open limitation in the checks. They cannot tell whether the searches looked for the right thing.</p>{% endif %}
+        {% if clear.next_steps or clear.missing_queries %}
+        <details class="more">
+          <summary>Recommended actions ({{ clear.next_steps|length + clear.missing_queries|length }})</summary>
+          <ul>{% for r in clear.next_steps %}<li>{{ r }}</li>{% endfor %}
+            {% for q in clear.missing_queries %}<li>Suggested query, not run: <strong>{{ q.title or 'untitled' }}</strong>. {{ q.why }}<pre class="code-block">{{ q.query }}</pre></li>{% endfor %}</ul>
+        </details>
+        {% endif %}
+        {% if gaps %}
+        <details class="more" id="gapDetails">
+          <summary>Impact and remediation of coverage gaps ({{ gaps|length }})</summary>
+      <div class="gap-grid">
+        {% for g in gaps %}
+        <div class="gap-card">
+          <div class="mini-label">{{ g.data_source }}</div>
+          <p><strong>Gap:</strong> {{ g.gap }}</p>
+          <p class="muted"><strong>Impact:</strong> {{ g.impact }}</p>
+          <p class="gap-rec"><strong>Recommendation:</strong> {{ g.recommendation }}</p>
+        </div>
+        {% endfor %}
+      </div>
+        </details>
+        {% endif %}
+      </div>
+
+      <div class="card" id="coverageCard" hidden>
+        <div class="card-head"><h2>Technique coverage</h2><span class="muted small" id="coverageCounts"></span></div>
+        <div class="table-wrap"><table class="data-table stack-table">
+          <thead><tr><th>Technique</th><th>Data source</th><th>Coverage</th><th>Reason</th></tr></thead><tbody id="coverageRows"></tbody>
+        </table></div>
+      </div>
+
+      {% if clear.searched or clear.not_run %}
+      <div class="card" id="validation">
+        <div class="card-head"><h2>Search validation</h2><span class="muted small">{{ clear.searched|length }} search{{ '' if clear.searched|length == 1 else 'es' }}{% if clear.not_run %}, {{ clear.not_run|length }} not run{% endif %}</span></div>
+        <div class="table-wrap"><table class="data-table stack-table validation">
+          <thead><tr><th>Search</th><th>Log source</th><th>Required fields</th><th>Hosts reporting</th><th>Detection test</th></tr></thead>
+          <tbody>
+          {% for q in clear.searched %}
+          <tr>
+            <td><strong>{{ q.title }}</strong><small>{{ q.source }} · {{ q.rows }} row{{ '' if q.rows == 1 else 's' }}{% if q.window %} · {{ q.window }}{% endif %}{% if not q.complete %} · <b>only partly searched</b>{% endif %}</small>
+              {% if q.checks %}<details class="more"><summary>Check details<span class="sr-only"> of {{ q.title }}</span></summary><ul>{% for c in q.checks %}<li>{{ c.label }}: <strong>{{ {'pass': 'yes', 'fail': 'no'}.get(c.status, 'unknown') }}</strong>.{% if not loop.previtem or loop.previtem.detail != c.detail %} {{ c.detail }}{% endif %}</li>{% endfor %}</ul></details>{% endif %}</td>
+            <td data-l="Log source">{{ state(q.checks|selectattr('name', 'in', ['source', 'query', 'receiving'])|list) }}</td>
+            <td data-l="Required fields">{{ state(q.checks|selectattr('name', 'in', ['fields', 'case'])|list) }}</td>
+            <td data-l="Hosts reporting">{{ state(q.checks|selectattr('name', 'equalto', 'scope')|list, '%s of %s'|format(q.hosts.reporting, q.hosts.known) if q.hosts else 'Verified') }}{% if q.hosts and q.checks|selectattr('name', 'equalto', 'scope')|rejectattr('status', 'equalto', 'pass')|list %} <small>{{ q.hosts.reporting }} of {{ q.hosts.known }}</small>{% endif %}</td>
+            <td data-l="Detection test">{{ state(q.checks|selectattr('name', 'equalto', 'test')|list, 'Passed', 'Not tested') }}</td>
+          </tr>
+          {% endfor %}
+          {% for q in clear.not_run %}<tr><td><strong>{{ q.title }}</strong></td><td colspan="4"><span class="check-state bad">{{ icon("close") }}Did not run ({{ q.status }})</span></td></tr>{% endfor %}
+          </tbody>
+        </table></div>
+      </div>
+      {% endif %}
+      {% if case.status != 'closed' and clear.verdict != 'unchecked' %}
+      <div class="card">
+        <details id="testBox" class="more">
+      <summary>Detection tests ({{ (data.known_positives or [])|length }} recorded)</summary>
+      <p>Run a harmless test of this behaviour yourself, or use an earlier one. It must be older than the searched time, and on a machine in scope if the queries name hosts. In the next run, Volk checks whether its queries return that test. Volk never runs a test.</p>
+      {% if data.known_positives %}<ul>{% for t in data.known_positives %}<li><strong>{{ t.host }}</strong>, {{ t.at[:16]|replace('T', ' ') }} UTC{% if t.text %}: <code>{{ t.text }}</code>{% endif %} (recorded by {{ t.by }}){% if t.hypothesis is defined and t.hypothesis != (data.hypothesis or '') %} <strong>No longer counts, because the hypothesis was changed.</strong>{% endif %}</li>{% endfor %}</ul>{% endif %}
+      <form id="testForm" class="test-form">
+        <label>Host<input name="host" required maxlength="200" placeholder="WS-021"></label>
+        <label>Time in UTC<input name="at" type="datetime-local" required></label>
+        <label>Text in the event, such as the command line<input name="text" required minlength="6" maxlength="500"></label>
+        <label class="test-confirm"><input type="checkbox" name="confirmed" required><span>This event shows the behaviour in question: {{ data.hypothesis or case.title }}</span></label>
+        <button type="submit" class="btn">Record test</button>
+      </form>
+    </details>
+      </div>
+      {% endif %}
+
+      {% if response_plan.actions %}
+      <section id="panel-response" class="card" aria-labelledby="respTitle">
+        <div class="card-head"><h2 id="respTitle">Response recommendations</h2><span class="badge">{{ icon("lock") }} Read-only</span></div>
+        <p>These are <strong>recommendations</strong> for a human to authorise and execute in the source platform. Volk has executed <strong>zero</strong> actions and cannot execute any. <a href="/settings#guard">Review the four-eyes policy</a></p>
+    {% for a in response_plan.actions %}
+    <div class="action-card">
+      <div class="action-head">
+        <div><span class="action-type">{{ a.action.replace('_', ' ') }}</span><h3>{{ icon("arrow-right") }}<span class="mono">{{ a.target|defang }}</span></h3></div>
+        <span class="badge badge-warn">Not executed · human authorisation required</span>
+      </div>
+      <div class="meta-grid">
+        <div class="span-2"><span class="mini-label">Rationale</span><span>{{ a.rationale }}</span></div>
+        <div><span class="mini-label">Blast radius</span><span>{{ a.blast_radius or 'Not stated' }}</span></div>
+        <div><span class="mini-label">Rollback</span><span>{{ a.rollback or 'Not stated' }}</span></div>
+        <div><span class="mini-label">Executed</span><span class="no-exec">No</span></div>
+        <div><span class="mini-label">Authorisation</span><span>Human only (IR / system owner)</span></div>
+      </div>
+    </div>
+    {% endfor %}
+  
+      </section>
+      {% endif %}
+
+      {% if detections %}
+      <section id="panel-detections" class="card" aria-labelledby="detTitle">
+        <div class="card-head"><h2 id="detTitle">Detection proposals</h2><span class="muted small">Drafts only, deployment is manual</span></div>
+        <p class="muted small">Approving records your decision. Test the rule in your platform before you deploy it.</p>
+        {% for d in detections %}
+        <div class="detection-card">
+          <div class="detection-head">
+            <div>
+              <div class="detection-meta"><span class="kind-pill kind-detection">{{ DETECTION_OUTPUT_TYPES.get(d.type, {}).get('label', d.type) }}</span> <span class="muted small">{{ d.target_platform }} · {{ d.language }}</span></div>
+              <h3>{{ d.title }}</h3>
+            </div>
+            <span class="status-pill det-{{ d.status }}">{{ DETECTION_STATUSES.get(d.status, d.status).split(' — ')[0] }}</span>
+          </div>
+          {% if d.summary %}<p class="muted">{{ d.summary }}</p>{% endif %}
+          {% if d.rule_text %}<details class="more"><summary>Show rule<span class="sr-only"> {{ d.title }}</span></summary><pre class="code-block">{{ d.rule_text }}</pre></details>{% endif %}
+          <div class="detection-actions">
+            {% if case.status == 'open' %}
+            <button class="btn btn-sm det-action" data-detection="{{ d.id }}" data-status="in_review" type="button">Mark in review</button>
+            <button class="btn btn-sm btn-primary det-action" data-detection="{{ d.id }}" data-status="approved_for_deployment" type="button">Approve for manual deployment</button>
+            <button class="btn btn-sm det-action" data-detection="{{ d.id }}" data-status="tuning" type="button">Needs tuning</button>
+            <button class="btn btn-sm det-action" data-detection="{{ d.id }}" data-status="rejected" type="button">Reject</button>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </section>
+      {% endif %}
+    </div>
+
+    <aside class="stack">
+      {% if is_hunt %}
+      <div class="card side-card">
+        <h2 class="side-title">Hypothesis</h2>
+        <p class="hyp-text">{{ data.hypothesis }}</p>
+        
+        <h3 class="side-title">Disproved if</h3>
+        <p>{{ data.disproving_condition }}</p>
+        <div class="meta-grid">
+          <div><span class="mini-label">Trigger source</span><span>{{ data.trigger_source or '—' }}</span></div>
+          <div><span class="mini-label">Asset scope</span><span>{{ data.asset_scope or '—' }}</span></div>
+          <div><span class="mini-label">ATT&amp;CK techniques</span><span>{% for t in data.technique_ids or [] %}<span class="tech-tag">{{ t }}</span>{% else %}—{% endfor %}</span></div>
+          <div><span class="mini-label">Escalation contact</span><span>{{ data.escalation_contact or '—' }}</span></div>
+        </div>
+      </div>
+      {% else %}
+      <div class="card side-card">
+        <h2 class="side-title">Alert</h2>
+        <p class="hyp-text">{{ data.alert_source or case.title }}</p>
+        <p class="muted">{{ data.description or '' }}</p>
+        <div class="meta-grid">
+          <div><span class="mini-label">Affected assets</span>{% set names = data.affected_assets or [] %}{% if names|length > 12 %}<details class="more names-all"><summary>{{ names|length }} assets</summary><span>{{ names|join(', ') }}</span></details>{% else %}<span>{{ names|join(', ') or '—' }}</span>{% endif %}</div>
+          <div><span class="mini-label">Affected identities</span>{% set names = data.affected_identities or [] %}{% if names|length > 12 %}<details class="more names-all"><summary>{{ names|length }} identities</summary><span>{{ names|join(', ') }}</span></details>{% else %}<span>{{ names|join(', ') or '—' }}</span>{% endif %}</div>
+          {% set escope = data.escalation_scope or {} %}
+          {% if escope.candidates and (escope.candidates.assets or escope.candidates.identities) %}<div><span class="mini-label">Scope candidates</span><span class="muted small">Includes entities named in unexplained evidence or unconfirmed findings. They are candidates needing checking, not confirmed impact.</span></div>{% endif %}
+          {% if escope.decisions %}<div><span class="mini-label">Scope changed after escalation</span><span class="muted small">{% for d in escope.decisions[-3:] %}{% if d.removed %}Removed {{ d.removed|join(', ') }}{% endif %}{% if d.added %}{{ '; ' if d.removed else '' }}Added {{ d.added|join(', ') }}{% endif %} ({{ d.by }}, {{ (d.at or '')[:16].replace('T', ' ') }} UTC). {% endfor %}</span></div>{% endif %}
+          <div><span class="mini-label">ATT&amp;CK techniques</span><span>{% for t in data.technique_ids or [] %}<span class="tech-tag">{{ t }}</span>{% else %}—{% endfor %}</span></div>
+          {% set sev = data.severity_set or {} %}
+          {% if sev.severity %}
+          <div id="severitySet"><span class="mini-label">Severity at escalation</span><span><strong>{{ SEVERITIES.get(sev.severity, sev.severity) }}</strong>{% if sev.suggested == sev.severity %}, as suggested by Volk{% elif sev.suggested %}. Volk suggested {{ SEVERITIES.get(sev.suggested, sev.suggested)|lower }}{% else %}. Volk made no suggestion{% endif %}.{% if sev.why %} {{ sev.why }}{% endif %}{% if sev.severity != case.severity %} <strong>Now {{ case.severity_label|lower }}.</strong>{% endif %}
+            <br><span class="muted">Set {% if sev.by and sev.by != 'local-analyst' %}by {{ sev.by }}, {% endif %}{{ (sev.at or '')[:16].replace('T', ' ') }} UTC</span></span></div>
+          <div><span class="mini-label">Reason and what matters</span><span>{{ sev.note or 'None given' }}</span></div>
+          {% else %}<div><span class="mini-label">Escalation note</span><span>{{ data.escalation_note or '—' }}</span></div>{% endif %}
+        </div>
+      </div>
+      {% endif %}
+
+      <div class="card side-card">
+        <h2 class="side-title">Rules for this case</h2>
+        <div id="ruleList">
+          {% for c in data.constraints or [] %}
+          <div class="rule-row"><div><strong>{{ 'Never' if c.kind == 'deny' else 'Allowed' }}:</strong> {{ c.text }}{% if c.pattern %}<small>Blocks anything matching <code>{{ c.pattern }}</code></small>{% else %}<small>Guidance for the AI, not enforced</small>{% endif %}</div>{% if case.status == 'open' %}<button class="btn btn-xs btn-ghost-danger rule-del" data-id="{{ c.id }}" type="button" aria-label="Remove rule: {{ c.text }}">Remove</button>{% endif %}</div>
+          {% else %}<p class="muted small">None yet. Add one to keep the AI away from a system or out of a topic.</p>{% endfor %}
+        </div>
+        {% if case.status == 'open' %}<button class="btn btn-sm mt-8" id="addRuleBtn" type="button">Add a rule</button>{% endif %}
+      </div>
+      <div class="card side-card">
+        <h2 class="side-title">Details</h2>
+        <div class="stat-list">
+          <div><span>Created</span><strong>{{ case.created_at[:10] }}</strong></div>
+          <div><span>Last AI run</span><strong>{{ runs[0].started_at[:16].replace('T', ' ') if runs else 'Not run' }}</strong></div>
+          <div><span>Tokens used</span><strong id="caseTokens">…</strong></div>
+        </div>
+        <a class="btn btn-sm mt-8" href="/api/cases/{{ case.id }}/export" download>{{ icon("download") }} Export case (.json)</a>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ============================================================ EXPLORATION -->
+<section class="tab-panel" id="panel-exploration" data-panel="exploration">
+  <div class="card">
+    <div class="card-head">
+      <div><h2>Exploration graph</h2><p class="muted small">What was tried, what it produced and what it supports. Select any node to trace what led to it and what came from it.</p></div>
+      <span class="muted small" id="explorationFresh"></span>
+    </div>
+    <div id="explorationGraph" class="xg-host" aria-label="Exploration graph"><p class="muted">Loading…</p></div>
+    <p class="fineprint">Read-only. A dashed node failed, was blocked or was skipped. A dashed red line marks evidence that contradicts a finding.</p>
+  </div>
+</section>
+
+<!-- ============================================================ FINDINGS -->
+{% set order = ['critical', 'high', 'medium', 'low', 'info'] %}
+<section class="tab-panel" id="panel-findings" data-panel="findings">
+  {% if case.status == 'open' %}<div class="panel-bar"><button class="btn btn-sm add-finding" type="button">{{ icon("plus") }} Add finding</button></div>{% endif %}
+  {% if findings %}
+  <div class="split" id="findingSplit">
+    <div class="card split-list" role="group" aria-label="Findings, most severe first">
+      {% set ns = namespace(n=0) %}
+      {% for level in order + [''] %}{% for f in findings if (f.severity == level or (not level and f.severity not in order)) %}
+      <button class="split-item" type="button" data-show="{{ f.id }}" aria-controls="finding-{{ f.id }}"{% if ns.n == 0 %} aria-current="true"{% endif %}>
+        <span class="sev-dot sev-{{ f.severity }}" aria-hidden="true"></span>
+        <span><b>{{ f.title }}</b><small>{{ SEVERITIES.get(f.severity, f.severity) }} · {% if f.human_disposition %}<span data-disp="{{ f.human_disposition }}">{{ f.human_disposition.replace('_', ' ') }}</span>{% elif f.handed_to %}Continues in {{ f.handed_to }}{% else %}Awaiting decision{% endif %}</small></span>
+      </button>
+      {% set ns.n = ns.n + 1 %}{% endfor %}{% endfor %}
+    </div>
+    <div class="split-detail">
+    {% for level in order + [''] %}{% for f in findings if (f.severity == level or (not level and f.severity not in order)) %}
+    <article class="card finding-card" id="finding-{{ f.id }}">
+      <div class="finding-id"><span class="sev sev-{{ f.severity }}">{{ SEVERITIES.get(f.severity, f.severity) }}</span><span class="mono">{{ f.id }}</span></div>
+      <h2>{{ f.title }}</h2>
+      <p class="finding-summary">{{ f.summary }}</p>
+      {% if f.source == 'analyst' %}<p class="small"><strong>Recorded by {{ f.recorded_by or 'an analyst' }}</strong>{% if f.recorded_at %}, {{ f.recorded_at[:16].replace('T', ' ') }} UTC{% endif %}</p>
+      {% else %}<div class="ai-opinion"><span class="ai-verdict" title="What the AI concluded">{{ icon("cpu") }}AI assessment: {{ FINDING_STATUSES.get(f.status, f.status) }}, {{ f.confidence }} confidence</span>{% if f.confidence_rationale %}<span class="small">{{ f.confidence_rationale }}</span>{% endif %}</div>{% endif %}
+      {% if f.finding_id %}
+      <div class="triage-line">
+        <h3>Decision</h3>
+        {% if f.carried_over %}<span class="badge" title="The finding stays until a person triages it.">Not reproduced{% if f.not_reproduced_in %} in {{ f.not_reproduced_in }}{% else %} in the latest run{% endif %}</span>{% endif %}
+        {% if f.human_disposition %}<span class="human-decision"><span data-disp="{{ f.human_disposition }}">{{ f.human_disposition.replace('_', ' ') }}</span></span> <span class="muted small">{{ f.triage_reason }}{% if f.triaged_by %} · {{ f.triaged_by }}, {{ (f.triaged_at or '')[:16].replace('T', ' ') }} UTC{% endif %}{% if f.decided_in %}. Decided in <a href="/hunts/{{ f.decided_in }}#panel-findings">{{ f.decided_in }}</a>{% endif %}</span>{% elif not f.handed_to %}<span>Awaiting decision</span>{% endif %}
+        {% if f.later_opinion and not f.human_disposition %}<span class="muted small">A later run disagrees: {{ f.later_opinion }}. The rating stays until you decide.</span>{% endif %}
+        {% if f.previous_triage and not f.human_disposition %}<span class="muted small">Earlier decision: {{ f.previous_triage.disposition.replace('_', ' ') }} by {{ f.previous_triage.by }}, “{{ f.previous_triage.reason }}”. Reopened because {{ f.previous_triage.reopened_because }}.</span>{% endif %}
+        {% if f.handed_to %}<span>This finding went to the incident. <a href="/incidents/{{ f.handed_to }}#panel-findings">Continue in {{ f.handed_to }}</a></span>
+        {% else %}<button class="btn btn-sm {{ '' if f.human_disposition else 'btn-primary' }} triage-btn" type="button" data-finding="{{ f.finding_id }}" data-title="{{ f.title }}" data-current="{{ f.human_disposition or '' }}" data-reason="{{ f.triage_reason or '' }}">{{ 'Change' if f.human_disposition else 'Decide' }}<span class="sr-only"> on {{ f.title }}</span></button>{% endif %}
+      </div>
+      {% endif %}
+      <div class="for-against">
+        <div><h3>Supporting evidence</h3>
+          {% for q in f.evidence_quotes or [] if q is mapping and q.evidence_id not in (f.counter_evidence_ids or []) %}<figure class="quote"><blockquote><code>{{ q.quote }}</code></blockquote><figcaption>{{ q.field }}, <button class="ev-link mono" data-evidence="{{ q.evidence_id }}" type="button">{{ q.evidence_id }}</button>{% if q.other_host %} <strong class="other-host">Row of another computer: {{ q.other_host }}</strong>{% endif %}{% if q.other_user %} <strong class="other-host">Row of another user: {{ q.other_user }}</strong>{% elif q.user_not_compared %} <span class="muted">The user could not be compared: {{ q.user_not_compared }}</span>{% endif %}</figcaption></figure>{% endfor %}
+          {% if f.evidence_ids %}<div class="ev-refs">{% for eid in f.evidence_ids %}<button class="ev-link mono" data-evidence="{{ eid }}" type="button">{{ eid }}</button>{% endfor %}</div>{% else %}<p class="muted small">None cited.</p>{% endif %}</div>
+        <div><h3>Contradicting evidence</h3>
+          {% for q in f.evidence_quotes or [] if q is mapping and q.evidence_id in (f.counter_evidence_ids or []) %}<figure class="quote"><blockquote><code>{{ q.quote }}</code></blockquote><figcaption>{{ q.field }}, <button class="ev-link mono" data-evidence="{{ q.evidence_id }}" type="button">{{ q.evidence_id }}</button>{% if q.other_host %} <strong class="other-host">Row of another computer: {{ q.other_host }}</strong>{% endif %}{% if q.other_user %} <strong class="other-host">Row of another user: {{ q.other_user }}</strong>{% elif q.user_not_compared %} <span class="muted">The user could not be compared: {{ q.user_not_compared }}</span>{% endif %}</figcaption></figure>{% endfor %}
+          {% if f.counter_evidence_ids %}<div class="ev-refs">{% for eid in f.counter_evidence_ids %}<button class="ev-link mono" data-evidence="{{ eid }}" type="button">{{ eid }}</button>{% endfor %}</div>{% else %}<p class="muted small">None recorded.</p>{% endif %}
+          {% if f.alternative_explanations %}<h4>Alternative explanations</h4><ul>{% for a in f.alternative_explanations %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}</div>
+      </div>
+      {% set assets = (f.entities or [])|selectattr('value', 'defined')|list %}
+      {% if f.iocs or f.technique_ids or assets %}
+      <dl class="finding-facts">
+        {% if f.iocs %}<div><dt>Indicators (defanged)</dt><dd>{% call(i) few(f.iocs, "indicators") %}<code>{{ i.value|defang }}</code>{% endcall %}</dd></div>{% endif %}
+        {% if assets %}<div><dt>Assets involved</dt><dd>{% call(e) few(assets) %}<a class="tag" href="/entities?type={{ e.type|urlencode }}&value={{ e.value|urlencode }}">{{ e.value }}</a>{% endcall %}</dd></div>{% endif %}
+        {% if f.technique_ids %}<div><dt>ATT&amp;CK techniques</dt><dd>{% for t in f.technique_ids %}<span class="tech-tag">{{ t }}</span>{% endfor %}</dd></div>{% endif %}
+      </dl>
+      {% endif %}
+    </article>
+    {% endfor %}{% endfor %}
+    </div>
+  </div>
+  {% else %}
+  <div class="card empty"><span class="empty-mark">{{ icon("finding") }}</span><h2>No findings</h2><p class="muted">Start an AI run, or add what you saw in the evidence yourself.</p></div>
+  {% endif %}
+</section>
+
+<!-- ============================================================ EVIDENCE -->
+<section class="tab-panel" id="panel-evidence" data-panel="evidence">
+  <div class="seg" role="tablist" aria-label="Evidence views">
+    <button type="button" data-sub="records">List</button>
+    <button type="button" data-sub="timeline">Timeline</button>
+    <button type="button" data-sub="intel">Intelligence <span class="tab-count">{{ intel|length }}</span></button>
+  </div>
+  <div class="sub-panel active" id="panel-records">
+  <div class="evidence-layout">
+    <div class="stack">
+      <div class="card">
+        <div class="card-head"><div><h2>Evidence records</h2></div>{% if evidence %}<button class="btn btn-sm" id="verifyBtn" type="button">Check integrity</button>{% endif %}</div>
+        <div id="verifyResult" role="status"></div>
+        {% if evidence %}
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead><tr><th>ID</th><th>Source</th><th>Title</th><th class="num">Rows</th><th>Collected (UTC)</th><th>Integrity</th><th></th></tr></thead>
+            <tbody>
+              {% for e in evidence %}
+              <tr>
+                <td><button class="ev-link mono" data-evidence="{{ e.id }}" type="button">{{ e.id }}</button></td>
+                <td>{{ e.source }}<br><span class="kind-pill kind-{{ e.kind }}">{{ e.kind }}</span></td>
+                <td class="wrap">{{ e.title }}{% if (e.metadata or {}).get('injection_warnings') %} <span class="badge badge-danger" title="Some collected text looks like instructions aimed at the AI">Possible injection</span>{% endif %}{% if (e.metadata or {}).get('complete') == false %} <span class="badge badge-warn" title="{{ (e.metadata.limitations or [])|join(' ') }}">Partly searched</span>{% endif %}{% if (e.metadata or {}).get('coverage') %} <span class="badge" title="{{ e.metadata.coverage }}{% if e.metadata.time_window_status %} Time window: {{ e.metadata.time_window_status|replace('_', ' ') }}.{% endif %}">Coverage unverified</span>{% endif %}{% if e.kind == 'query' and not e.row_count %} <span class="badge" title="No rows came back. This does not prove that nothing happened.">No rows</span>{% endif %}</td>
+                <td class="num">{{ e.row_count }}</td>
+                <td class="mono small">{{ e.executed_at[:19].replace('T', ' ') }}</td>
+                <td class="mono small" title="{{ e.result_hash }}">{{ e.result_hash[:10] }}…</td>
+                <td><button class="btn btn-xs ev-link" data-evidence="{{ e.id }}" type="button">View<span class="sr-only"> {{ e.id }}</span></button></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+        <div class="empty small-empty"><span class="empty-mark">{{ icon("search") }}</span><h3>No evidence yet</h3><p class="muted">Start an AI run or run a query yourself.</p></div>
+        {% endif %}
+      </div>
+
+      {% if queries %}
+      <div class="card">
+        <div class="card-head"><div><h2>Queries</h2></div></div>
+        <div class="query-list">
+          {% for q in queries %}
+          <details class="query-details" >
+            <summary><span><strong>{{ q.title }}</strong> <span class="query-lang">{{ q.language }}</span></span><span class="muted small">{% if q.evidence_id %}{{ q.evidence_id }} · {% endif %}{{ q.row_count if q.row_count is not none else '—' }} rows</span></summary>
+            <pre class="code-block">{{ q.query }}</pre>
+            {% if q.rationale %}<p class="muted small">{{ q.rationale }}</p>{% endif %}
+          </details>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+    </div>
+
+    <aside class="stack">
+      {% if case.status == 'open' %}
+      <div class="card side-card">
+        <h3 class="side-title">Manual read-only query</h3>
+        <h3>Run a query</h3>
+        <form id="manualQueryForm" class="stack-sm">
+          <label class="field"><span>Data source</span>
+            <select name="connector_id"><button type="button"><selectedcontent></selectedcontent></button>
+              {% for c in connectors %}<option value="{{ c.id }}" data-lang="{{ {'crowdstrike_ngsiem': 'CQL', 'defender': 'KQL', 'elastic': 'the Elasticsearch query string syntax (Lucene)'}.get(c.kind, c.query_language or '') }}" {% if data.connector_id == c.id %}selected{% endif %}>{{ c.name }}{{ source_state(c) }}</option>{% else %}<option value="">No data source connected</option>{% endfor %}
+            </select>
+          </label>
+          <div class="field-row">
+            <label class="field"><span>Title</span><input name="title" placeholder="Short label"></label>
+            <label class="field"><span>Time range</span>
+              <select name="time_range"><option value="24h">24h</option><option value="7d" selected>7d</option><option value="14d">14d</option><option value="30d">30d</option></select>
+            </label>
+          </div>
+          <label class="field"><span>Read-only query</span>
+            <textarea name="query" rows="4" placeholder="Write it in the query language of this data source" required></textarea>
+          </label>
+          <label class="field"><span>Row limit</span><input type="number" name="limit" value="50" min="1" max="200"></label>
+          <button class="btn btn-primary btn-block" type="submit">Run read-only query</button>
+          <p class="fineprint">Results are stored as evidence with a query hash.</p>
+        </form>
+      </div>
+      {% endif %}
+    </aside>
+  </div>
+  </div>
+  <div class="sub-panel" id="panel-timeline">
+  <div class="timeline-layout">
+    <div class="card">
+      <div class="card-head"><div><h2>Timeline (UTC)</h2></div><span class="muted small">{{ timeline|length }} event(s)</span></div>
+      {% if timeline %}
+      <div class="timeline">
+        {% for t in timeline|sort(attribute='timestamp') %}
+        <div class="timeline-item">
+          <div class="timeline-time mono">{{ t.timestamp[:19].replace('T', ' ') }}</div>
+          <div class="timeline-dot"></div>
+          <div class="timeline-body">
+            <p>{{ t.description }}</p>
+            <div class="timeline-meta">{% if t.host %}<span>Host: <strong>{{ t.host }}</strong></span>{% endif %}{% if t.actor %}<span>Actor: <strong>{{ t.actor }}</strong></span>{% endif %}{% for eid in t.evidence_ids or [] %}<button class="ev-link mono" data-evidence="{{ eid }}" type="button">{{ eid }}</button>{% endfor %}</div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}<div class="empty small-empty"><span class="empty-mark">{{ icon("audit") }}</span><h3>No timeline events yet</h3><p class="muted">Events appear once evidence has been analysed.</p></div>{% endif %}
+    </div>
+    <aside class="stack">
+      <div class="card side-card">
+        <h3 class="side-title">Entities in evidence</h3>
+        {% if entities %}<div class="entity-list">{% call(e) few(entities) %}<div class="entity-row"><span class="entity-type">{{ e.type }}</span><a class="mono" href="/entities?type={{ e.type|urlencode }}&value={{ e.value|urlencode }}">{{ e.value }}</a></div>{% endcall %}</div>{% else %}<p class="muted small">No entities extracted yet.</p>{% endif %}
+      </div>
+      <div class="card side-card">
+        <h3 class="side-title">Evidence-backed ATT&amp;CK</h3>
+        {% set techs = [] %}
+        {% for f in findings if f.status in ['confirmed', 'suspected'] %}{% for t in f.technique_ids or [] %}{% if t not in techs %}{% set _ = techs.append(t) %}{% endif %}{% endfor %}{% endfor %}
+        {% if techs %}<div class="tags">{% for t in techs %}<span class="tech-tag">{{ t }}</span>{% endfor %}</div>{% else %}<p class="muted small">No techniques mapped yet.</p>{% endif %}
+        <p class="fineprint">Only observed, evidence-backed techniques are mapped. Unconfirmed hypotheses stay unlinked.</p>
+      </div>
+    </aside>
+  </div>
+  </div>
+  <div class="sub-panel" id="panel-intel">
+  <div class="evidence-layout">
+    <div class="stack">
+      {% if intel %}
+        {% for i in intel %}
+        <div class="card intel-card">
+          <div class="intel-head">
+            <div><span class="kind-pill kind-intel">{{ i.indicator_type or 'indicator' }}</span> <code class="ioc-code">{{ i.indicator|defang }}</code></div>
+            <span class="verdict verdict-{{ i.verdict or 'unknown' }}">{{ i.verdict or 'unknown' }}</span>
+          </div>
+          {% set ds = i.detection_summary or {} %}{% set det = i.details or {} %}
+          <div class="intel-meta"><span>Source: <strong>{{ i.provider }}</strong></span>{% if i.score is not none %}<span>{{ 'Threat score' if i.score_kind == 'provider_assessment' else ('Detection score' if i.score_kind == 'engine_ratio' else 'Score') }}: <strong>{{ i.score }}</strong></span>{% endif %}{% if i.verdict_source %}<span>Based on: <strong>{{ i.verdict_source|replace('_', ' ') }}</strong></span>{% endif %}{% if i.evidence_id %}<button class="ev-link mono" data-evidence="{{ i.evidence_id }}" type="button">{{ i.evidence_id }}</button>{% endif %}</div>
+          <p>{{ i.summary }}</p>
+          {% if ds or det %}
+          <dl class="finding-facts intel-facts">
+            <div><dt>Engine detections</dt><dd>{% if ds.engines_total %}{{ ds.flagged or 0 }} of {{ ds.engines_total }} engines flagged — {{ ds.malicious or 0 }} malicious, {{ ds.suspicious or 0 }} suspicious, {{ ds.harmless or 0 }} harmless, {{ ds.undetected or 0 }} undetected{% elif det.get('last_analysis_stats') %}{% set st = det.last_analysis_stats %}{{ (st.get('malicious') or 0) + (st.get('suspicious') or 0) }} flagged — {{ st.get('malicious') or 0 }} malicious, {{ st.get('suspicious') or 0 }} suspicious, {{ st.get('harmless') or 0 }} harmless, {{ st.get('undetected') or 0 }} undetected{% else %}No engine statistics returned{% endif %}</dd></div>
+            {% set gv = i.provider_verdict or det.get('provider_verdict') or i.gti_verdict or det.get('gti_verdict') %}{% if gv %}<div><dt>Provider assessment</dt><dd>{{ gv }}{% set gs = i.score if i.score is not none else (i.gti_score if i.gti_score is not none else det.get('gti_score')) %}{% if gs is not none %}, threat score {{ gs }}{% endif %}{% set gsev = i.severity or det.get('severity') or i.gti_severity or det.get('gti_severity') %}{% if gsev %}, severity {{ gsev }}{% endif %}</dd></div>{% endif %}
+            {% set rep = i.reputation if i.reputation is not none else det.get('reputation') %}{% if rep is not none %}<div><dt>Community reputation</dt><dd>{{ rep }}</dd></div>{% endif %}
+            {% if det.get('last_analysis_date') %}<div><dt>Last analysed</dt><dd>{{ det.last_analysis_date.replace('T', ' ').replace('Z', ' UTC') }}</dd></div>{% endif %}
+            {% if det.get('meaningful_name') %}<div><dt>Name</dt><dd>{{ det.meaningful_name }}</dd></div>{% endif %}
+            {% if det.get('type_description') %}<div><dt>Type</dt><dd>{{ det.type_description }}</dd></div>{% endif %}
+            {% if det.get('as_owner') or det.get('asn') %}<div><dt>Network owner</dt><dd>{{ det.get('as_owner') or '' }}{% if det.get('as_owner') and det.get('asn') %} · {% endif %}{% if det.get('asn') %}AS{{ det.asn }}{% endif %}</dd></div>{% endif %}
+            {% if det.get('network') %}<div><dt>Network</dt><dd>{{ det.network }}</dd></div>{% endif %}
+            {% if det.get('country') %}<div><dt>Country</dt><dd>{{ det.country }}</dd></div>{% endif %}
+            {% if det.get('registrar') %}<div><dt>Registrar</dt><dd>{{ det.registrar }}</dd></div>{% endif %}
+            {% if det.get('categories') %}<div><dt>Categories</dt><dd>{{ det.categories|join(', ') }}</dd></div>{% endif %}
+          </dl>
+          {% endif %}
+          {% set top = i.top_detections or det.get('top_detections') or [] %}
+          {% if top %}<details class="raw-details" open><summary>Flagging engines ({{ top|length }})</summary><ul class="intel-detections">{% for x in top %}<li><strong>{{ x.engine }}</strong> <span class="verdict verdict-{{ 'malicious' if x.category == 'malicious' else 'suspicious' }}">{{ x.category }}</span> {{ x.result }}</li>{% endfor %}</ul></details>{% endif %}
+          {% if i.tags %}<div class="tags">{% for t in i.tags %}<span class="tag">{{ t }}</span>{% endfor %}</div>{% endif %}
+          {% if i.references %}<div class="ref-links">{% for r in i.references if (r|string).startswith(("https://", "http://")) %}<a href="{{ r }}" target="_blank" rel="noopener noreferrer">Reference {{ icon("external") }}</a>{% endfor %}</div>{% endif %}
+        </div>
+        {% endfor %}
+      {% else %}
+      <div class="card empty"><span class="empty-mark">{{ icon("globe") }}</span><h2>No threat-intelligence enrichment yet</h2><p class="muted">An AI run looks up the indicators of the case. You can also look one up yourself.</p></div>
+      {% endif %}
+    </div>
+    <aside class="stack">
+      {% if case.status == 'open' %}
+      <div class="card side-card">
+        <h3 class="side-title">Enrich an indicator</h3>
+        <h3>Look up and attach to this case</h3>
+        <form id="caseIntelForm" class="stack-sm">
+          <label class="field"><span>Indicator</span><input name="indicator" placeholder="IP, domain, URL, MD5/SHA1/SHA256" required></label>
+          <label class="field"><span>Provider</span>
+            <select name="provider_id">
+              <option value="">First enabled provider</option>
+              {% for p in ti_providers %}<option value="{{ p.id }}">{{ p.name }}{{ source_state(p) }}</option>{% endfor %}
+            </select>
+          </label>
+          <button class="btn btn-primary btn-block" type="submit">Look up &amp; attach</button>
+          <p class="fineprint">Results are stored as evidence.</p>
+        </form>
+      </div>
+      {% endif %}
+    </aside>
+  </div>
+  </div>
+</section>
+
+<!-- ============================================================ ASK -->
+<section class="tab-panel" id="panel-ask" data-panel="ask">
+  {% set qa_no_default = providers|length > 1 and not providers|selectattr('is_default')|list %}
+  {% set qa_blocked = not providers or ai_paused %}
+  <div class="card qa-card">
+    <div class="card-head">
+      <div>
+        <h2>Ask about this case</h2>
+        <p class="muted small">Answers come from this case and its stored evidence. Ask sends your question, case details and selected evidence to the chosen model. It saves the answer here without running queries.</p>
+      </div>
+      <span class="muted small" id="qaSummary"{% if not data.qa %} hidden{% endif %}>{{ data.qa|length if data.qa else 0 }} question{{ '' if data.qa and data.qa|length == 1 else 's' }}</span>
+    </div>
+    {% if not providers %}
+    <div class="fix quiet"><p>Requires an AI model. <a href="/providers">Add one under Models</a> before asking. You can still work this case by hand.</p></div>
+    {% elif ai_paused %}
+    <div class="callout">AI is paused, so questions are unavailable.</div>
+    {% endif %}
+    <div class="qa-thread" id="qaThread" aria-live="polite" aria-label="Questions and answers">
+      <p class="muted" id="qaLoading">Loading questions…</p>
+    </div>
+    <form class="qa-form" id="qaForm" data-blocked="{{ 'true' if qa_blocked else 'false' }}" autocomplete="off">
+      {% if providers|length > 1 %}
+      <label class="field qa-provider"><span>AI model</span>
+        <select name="provider_id" id="qaProvider"{% if qa_no_default %} required{% endif %}{% if qa_blocked %} disabled{% endif %}>
+          {% if qa_no_default %}<option value="">Choose a model</option>{% endif %}
+          {% for p in providers %}<option value="{{ p.id }}"{% if p.is_default %} selected{% endif %}>{{ p.name }}{% if p.model %}, {{ p.model }}{% endif %}{% if p.is_default %} (default){% endif %}{% if p.failover_enabled %} · fallback enabled{% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      {% elif providers %}
+      <input type="hidden" name="provider_id" value="{{ providers[0].id }}">
+      <p class="fineprint">Model · {{ providers[0].name }}{% if providers[0].model %} · {{ providers[0].model }}{% endif %}</p>
+      {% endif %}
+      {% if providers|length > 1 and providers|selectattr('failover_enabled')|list|length > 1 %}
+      <p class="fineprint">If a model with fallback enabled fails, other enabled fallback models may receive the same data.</p>
+      {% endif %}
+      <label class="field" for="qaQuestion"><span>Your question</span>
+        <textarea id="qaQuestion" name="question" rows="3" maxlength="2000" required data-voice placeholder="For example: Which hosts appear in the stored evidence, and what connects them?"{% if qa_blocked %} disabled{% endif %}></textarea>
+      </label>
+      <div class="qa-actions">
+        <span class="fineprint">Verify each claim against the original evidence before acting.</span>
+        <button class="btn" id="qaAskBtn" type="submit"{% if qa_blocked %} disabled{% endif %}>Ask</button>
+      </div>
+      <div class="alert alert-danger" id="qaError" role="alert" hidden></div>
+    </form>
+  </div>
+</section>
+
+<!-- ============================================================ ACTIVITY -->
+<section class="tab-panel" id="panel-activity" data-panel="activity">
+  <div class="seg" role="tablist" aria-label="Activity views">
+    <button type="button" data-sub="runs">AI runs</button>
+    <button type="button" data-sub="plan">Plan</button>
+    <button type="button" data-sub="audit">Audit trail</button>
+  </div>
+  <div class="sub-panel active" id="panel-runs">
+    <div class="card">
+      <div class="card-head"><div><h2>AI runs</h2></div></div>
+      {% if runs %}
+      <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Run</th><th>Started (UTC)</th><th>Result</th><th>Provider / model</th><th>Queries</th><th>Evidence</th><th>Warnings</th><th></th></tr></thead><tbody>
+        {% for r in runs %}
+        <tr><td class="mono">{{ r.id }}</td><td class="mono small">{{ r.started_at[:19].replace('T', ' ') }}</td>{% set oc = (r.data or {}).get('run_outcome') or ('complete' if r.status == 'completed' else r.status) %}<td><span class="status-pill {{ {'complete': 'completed', 'running': 'running', 'partial': 'tuning', 'cancelled': 'tuning', 'budget_reached': 'tuning'}.get(oc, 'failed') }}">{{ oc.replace('_', ' ') }}</span></td><td>{{ r.provider_name or '—' }}<br><span class="muted small">{{ r.model or '' }}</span></td><td class="num">{{ r.usage.queries if r.usage else '—' }}</td><td class="num">{{ r.data.evidence_ids|length if r.data and r.data.evidence_ids else 0 }}</td><td>{% if r.error %}<span class="text-danger">{{ r.error[:160] }}</span>{% elif r.data.warnings %}<span class="muted small">{{ r.data.warnings|join('; ')|truncate(120) }}</span>{% else %}—{% endif %}</td><td><button class="btn btn-xs run-replay" data-run="{{ r.id }}" type="button">Steps<span class="sr-only"> of run {{ r.id }}</span></button></td></tr>
+        {% set sk = (r.data or {}).get('skills') or {} %}
+        {% set rh = (r.data or {}).get('hidden') or {} %}
+        {% if sk.used or sk.not_used or sk.missing_techniques or sk.without_skill or rh %}<tr class="run-skills"><td colspan="8">
+          {% if sk.used %}<strong>Skills:</strong> {% for s in sk.used %}<a href="/skills?open={{ s.id|urlencode }}">{{ s.name }}</a> version {{ s.version }}{{ ', ' if not loop.last }}{% endfor %}. {% endif %}
+          {% if sk.not_used %}Also fitting, but over the limit per run: {{ sk.not_used|join(', ') }}. {% endif %}
+          {% if sk.without_skill %}No skill used for {{ sk.without_skill|join(', ') }}, because the fitting ones were over the limit. {% endif %}
+          {% if sk.missing_techniques %}No skill for {{ sk.missing_techniques|join(', ') }}. {% endif %}
+          {% if sk.note %}<span class="muted">{{ sk.note }}</span>{% endif %}
+          {% if rh.hidden %}{% set rt = (rh.kinds or {}).get('team secret', 0) %}{% set rp = rh.hidden - rt %}<strong>Hidden from the AI:</strong> {% if rp %}{{ rp }} password{{ '' if rp == 1 else 's' }} or key{{ '' if rp == 1 else 's' }}{% endif %}{{ ', ' if rp and rt }}{% if rt %}{{ rt }} team secret{{ '' if rt == 1 else 's' }}{% endif %}. {% endif %}{% if rh.not_hidden %}<strong>Not hidden:</strong> {{ rh.not_hidden }}, because {{ 'it looks' if rh.not_hidden == 1 else 'they look' }} like an attack.{% endif %}
+        </td></tr>{% endif %}
+        {% endfor %}
+      </tbody></table></div>
+      {% else %}<p class="muted">No AI run yet.</p>{% endif %}
+    </div>
+  </div>
+  <div class="sub-panel" id="panel-plan">
+  {% if case.status == 'open' %}<div class="panel-bar"><button class="btn btn-sm" id="writePlanBtn" type="button">{{ 'Change your plan' if manual_plan else 'Write a plan' }}</button></div>{% endif %}
+  {% if manual_plan %}<div class="card" id="manualPlan"><div class="card-head"><h2>Plan by {{ manual_plan.by }}</h2><span class="muted small">{{ manual_plan.at[:16].replace('T', ' ') }} UTC</span></div><p class="plan-text">{{ manual_plan.text }}</p></div>{% endif %}
+  {% if not hypotheses and not plan and manual_plan %}
+  {% elif not hypotheses and not plan %}
+  <div class="card empty"><span class="empty-mark">{{ icon("plan") }}</span><h2>No plan yet</h2><p class="muted">Start an AI run, or write the plan yourself.</p></div>
+  {% else %}
+  <div class="stack">
+    <div class="card">
+      <h3 class="side-title">Plan overview</h3>
+      <h2>{{ plan.summary or 'Investigation plan' }}</h2>
+      <div class="plan-meta"><span class="badge">Generated by: {{ plan.generated_by or data.plan.generated_by or 'model' }}</span><span class="badge">Time range: {{ data.time_range or '7d' }}</span><span class="badge">Escalation: {{ data.plan.escalation_contact or data.escalation_contact or 'IR on-call' }}</span></div>
+      {% if data.plan.assumptions or plan.assumptions %}
+      <h3>Assumptions</h3><ul class="clean-list">{% for a in data.plan.assumptions or plan.assumptions %}<li>{{ a }}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if data.plan.data_requirements %}
+      <h3>Data requirements</h3><ul class="clean-list">{% for d in data.plan.data_requirements %}<li>{{ d }}</li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+    <div class="stack">
+      {% for h in hypotheses %}
+      <div class="card hypothesis-card">
+        <div class="card-head"><div><span class="mono muted small">{{ h.id }}</span><h3>{{ h.statement }}</h3></div><span class="badge">{{ h.status }}</span></div>
+        <div class="meta-grid">
+          <div><span class="mini-label">Techniques</span><span>{% for t in h.technique_ids or [] %}<span class="tech-tag">{{ t }}</span>{% else %}—{% endfor %}</span></div>
+          <div><span class="mini-label">Data sources</span><span>{{ h.data_sources|join(', ') if h.data_sources else '—' }}</span></div>
+          <div class="span-2"><span class="mini-label">Disproved if</span><span>{{ h.disproof or '—' }}</span></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% if queries %}
+    <div class="card">
+      <div class="card-head"><div><h2>Planned queries</h2></div><span class="muted small">{{ queries|length }} total</span></div>
+      <div class="query-list">
+        {% for q in queries %}
+        <div class="query-card">
+          <div class="query-head"><div><strong>{{ q.title }}</strong><span class="query-lang">{{ q.language }}</span></div><span class="status-pill {{ q.status }}">{{ q.status }}</span></div>
+          <pre class="code-block">{{ q.query }}</pre>
+          <div class="query-meta">{% if q.rationale %}<span><strong>Why:</strong> {{ q.rationale }}</span>{% endif %}{% if q.disconfirming %}<span><strong>Disconfirming:</strong> {{ q.disconfirming }}</span>{% endif %}</div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+  </div>
+  <div class="sub-panel" id="panel-audit">
+    {% if data.earlier_closures %}
+    <div class="card" id="earlierClosures">
+      <h2>Closed before</h2>
+      {% for c in data.earlier_closures|reverse %}
+      <details class="more"><summary>Closed{% if c.at %} {{ c.at[:16].replace('T', ' ') }} UTC{% endif %}{% if c.by and c.by != 'local-analyst' %} by {{ c.by }}{% endif %}, reopened {{ c.reopened_at[:16].replace('T', ' ') }} UTC{% if c.reopened_by and c.reopened_by != 'local-analyst' %} by {{ c.reopened_by }}{% endif %}</summary>
+        <div class="kv-list">
+          {% if c.outcome %}<div><span>Outcome</span><span>{{ c.outcome_label or OUTCOMES.get(c.outcome, {}).get('label', c.outcome) }}{% if c.outcome == 'benign_explained' %}, withdrawn when the case was reopened{% endif %}{% if c.outcome_note %}. {{ c.outcome_note }}{% endif %}</span></div>{% endif %}
+          <div><span>Reason for closing</span><span>{{ c.reason or 'None stored' }}</span></div>
+          <div><span>Reason for reopening</span><span>{{ c.reopen_reason }}</span></div>
+          {% if c.open_points %}<div><span>Open at that time</span><span>{% for p in c.open_points %}{{ p }}{{ ' ' if not loop.last }}{% endfor %}{% if c.more_open_points %} And {{ c.more_open_points }} more.{% endif %}</span></div>{% endif %}
+          {% if c.report and c.report.executive_summary %}<div><span>Report summary</span><span>{{ c.report.executive_summary }}</span></div>{% endif %}
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if data.phase_history %}
+    <div class="card" id="stageHistory">
+      <h2>Stages</h2>
+      <ul class="clean-list small">{% for h in data.phase_history %}<li><strong>{{ (h.to or '')|replace('_', ' ')|capitalize }}</strong> {{ (h.at or '')[:16].replace('T', ' ') }} UTC{% if h.by and h.by != 'local-analyst' %} by {{ h.by }}{% endif %}{% if h.note %}<br><span class="muted">{{ h.note }}</span>{% endif %}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    <div class="card">
+      <div class="card-head"><h2>Audit trail</h2><span class="links"><a href="/audit">Full audit log</a></span></div>
+      <div class="table-wrap"><table class="data-table stack-table audit-table"><thead><tr><th>No.</th><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody id="caseAudit"></tbody></table></div>
+      <script id="caseAuditData" type="application/json">{{ audit|tojson }}</script>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ REPORT -->
+{% set brief = audience in ['manager', 'executive'] %}
+<section class="tab-panel" id="panel-report" data-panel="report">
+  <div class="report-main" id="reportMain">
+      <div class="report-toolbar">
+        <div class="seg" role="group" aria-label="Report version">
+          <a href="{{ base_url }}?audience=manager#panel-report" data-report{% if brief %} aria-current="true"{% endif %}>Management summary</a>
+          <a href="{{ base_url }}?audience=analyst#panel-report" data-report{% if not brief %} aria-current="true"{% endif %}>Technical report</a>
+        </div>
+        <div class="report-actions">
+          <a class="btn btn-sm" href="/api/cases/{{ case.id }}/report?audience={{ audience }}&format=md" download>{{ icon("download") }} Download .md</a>
+          <a class="btn btn-sm" href="/api/cases/{{ case.id }}/report?audience={{ audience }}&format=json" target="_blank" rel="noopener">JSON</a>
+          {% if case.status == 'open' and data.report %}<button class="btn btn-sm write-report" type="button" data-replace="{{ '' if data.report.generated_by == 'code' else '1' }}">Rebuild without AI</button>{% endif %}
+          <button class="btn btn-sm" type="button" onclick="window.print()">{{ icon("print") }} Print</button>
+        </div>
+      </div>
+      {% if case.status == 'open' and not data.report %}
+      <div class="callout closure"><div><strong>No report has been written yet.</strong> An AI run writes one, or Volk puts it together from the stored case.</div><button class="btn btn-sm write-report" type="button">Create without AI</button></div>
+      {% endif %}
+      {% if case.status == 'open' and case.phase == 'report' %}
+      <div class="callout closure"><div><strong>Ready to close.</strong> Read the report and check what is still open. Then close the case with your reason.</div><button class="btn btn-primary btn-sm" id="closeCaseBtnSide" type="button" data-case="{{ case.id }}">Close case</button></div>
+      {% endif %}
+      {% if brief %}
+      {# The server writes these texts. Page, print and download show the same. #}
+      {% set m = report.management %}
+      <div class="report-paper brief">
+        <div class="report-brand" role="img" aria-label="Volk"></div>
+        <div class="report-kicker">Management summary</div>
+        <h1>{{ m.title }}</h1>
+        <dl class="report-facts">{% for x in m.facts %}<div><dt>{{ x.label }}</dt><dd>{{ x.value }}</dd></div>{% endfor %}</dl>
+        <h2>Summary</h2>
+        <p>{{ m.summary }}</p>
+        {% if m.decision_note %}<div class="notice notice-warn"><p>{{ m.decision_note }}</p></div>{% endif %}
+        {% if m.closure_note %}<p>{{ m.closure_note }}</p>{% endif %}
+        {% if m.impact %}<h2>Business impact</h2><div class="ai-text"><strong>{{ m.impact.source }}</strong><p>{{ m.impact.text }}</p></div>{% endif %}
+        {% if m.impact_note %}<h2>Business impact</h2><p>{{ m.impact_note }}</p>{% endif %}
+        {% if m.decision_needed %}<h2>Decision needed</h2><p>{{ m.decision_needed }}</p>{% endif %}
+        {% if m.actions %}<h2>Recommended response actions</h2>
+        <ul class="report-list">{% for x in m.actions %}<li>{{ x.text }} <span class="muted">({{ 'suggested by the AI' if x.by == 'AI' else 'planned by an analyst' }})</span></li>{% endfor %}{% if m.more_actions %}<li>{{ m.more_actions }} more in the technical report.</li>{% endif %}</ul>
+        <p><strong>{{ m.actions_note }}</strong></p>{% endif %}
+        {% if m.next_steps %}<h2>{{ m.next_steps_heading }}</h2><ul class="report-list">{% for x in m.next_steps %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+        {% if m.limitations %}<h2>Limitations</h2><ul class="report-list">{% for x in m.limitations %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+        <p class="fineprint">Case {{ report.case_id }}, {{ report.generated_at[:16].replace('T', ' ') }} UTC. Details are in the technical report.</p>
+      </div>
+      {% else %}
+      <div class="report-paper">
+        <div class="report-brand" role="img" aria-label="Volk"></div>
+        <div class="report-kicker">Technical report</div>
+        <h1>{{ report.title }}</h1>
+        <div class="report-meta-line">{{ report.case_id }} · Phase: {{ report.phase_label }} · Outcome: {{ report.outcome_label }} · Severity: {{ report.severity_label }} · Generated {{ report.generated_at }}</div>
+
+        {% if report.outcome_override %}
+        <div class="notice notice-warn"><strong>This outcome is a person's decision that Volk's checks do not support.</strong>
+          <p>{{ report.outcome_override.by }} recorded it on {{ (report.outcome_override.at or '')[:16].replace('T', ' ') }} UTC. Reason given: {{ report.outcome_override.note }}</p>
+          <p>What Volk could not confirm: {{ report.outcome_override.reasons|join(' ') }}</p></div>
+        {% endif %}
+        <h2>Assessment</h2>
+        <p><strong>{{ report.all_clear.label }}.</strong> {{ report.all_clear.headline }}{% if report.all_clear.assessed_through %} Assessed through {{ report.all_clear.assessed_through }}.{% endif %}</p>
+        {% if report.all_clear.not_seen %}<h2>Limitations</h2><ul class="report-list">{% for r in report.all_clear.not_seen %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
+        <h2>Summary</h2>
+        <p class="report-lead">{{ report.executive_summary }}</p>
+        {% if report.ai_description %}<div class="ai-text"><strong>{{ report.ai_description_source }}</strong><p>{{ report.ai_description }}</p></div>{% endif %}
+
+        {% if audience != 'executive' and report.technical_summary %}
+        <h2>Technical summary</h2><p>{{ report.technical_summary }}</p>
+        {% endif %}
+        {% if report.root_cause %}
+        <h2>Root cause</h2><p>{{ report.root_cause }}</p>
+        {% endif %}
+        {% if report.impact %}
+        <h2>Impact</h2><div class="ai-text"><strong>{{ report.ai_description_source }}</strong><p>{{ report.impact }}</p></div>
+        {% endif %}
+
+        {% if report.findings %}
+        <h2>Findings</h2>
+        {% for f in report.findings %}
+        <div class="report-finding">
+          <h3>{% if audience != 'executive' %}{{ f.id }} · {% endif %}{{ f.title }}</h3>
+          {% if audience != 'executive' %}<div class="report-finding-meta"><span class="sev sev-{{ f.severity }}">{{ SEVERITIES.get(f.severity, f.severity) }}</span> · {% if f.recorded_by %}Recorded by {{ f.recorded_by }}{% else %}AI assessment: {{ FINDING_STATUSES.get(f.status, f.status) }}{% endif %} · Confidence {{ f.confidence }}{% if f.technique_ids %} · {{ f.technique_ids|join(', ') }}{% endif %}{% if f.evidence_ids %} · Evidence: {% for e in f.evidence_ids %}<button class="ev-link mono" data-evidence="{{ e }}" type="button">{{ e }}</button>{% endfor %}{% endif %}</div>{% endif %}
+          {% if f.summary %}<p>{{ f.summary }}</p>{% endif %}
+          {% if f.iocs %}<p class="fineprint">Indicators (defanged): {% if f.iocs|length > 24 %}{{ f.iocs[:20]|join(', ') }} and {{ f.iocs|length - 20 }} more. The case lists all {{ f.iocs|length }} under Findings.{% else %}{{ f.iocs|join(', ') }}{% endif %}</p>{% endif %}
+        </div>
+        {% endfor %}
+        {% endif %}
+
+        {% if report.response_plan and report.response_plan.actions %}
+        <h2>Response recommendations <small>(read-only; not executed)</small></h2>
+        <ul class="report-list">
+          {% for a in report.response_plan.actions %}<li><strong>{{ a.action.replace('_', ' ') }}</strong> → <code>{{ a.target|defang }}</code> — {{ a.rationale }} <em>Blast radius: {{ a.blast_radius or 'not stated' }}. Rollback: {{ a.rollback or 'not stated' }}. Executed: no; human authorisation required.</em></li>{% endfor %}
+        </ul>
+        {% endif %}
+
+        {% if report.timeline %}
+        <h2>Timeline (UTC)</h2>
+        <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Time</th><th>Host / actor</th><th>Event</th><th>Evidence</th></tr></thead><tbody>
+          {% for t in report.timeline %}<tr><td class="mono small nowrap">{{ t.timestamp[:19].replace('T', ' ') }}</td><td>{{ t.host or '—' }}{% if t.actor %} / {{ t.actor }}{% endif %}</td><td>{{ t.description }}</td><td>{% for e in t.evidence_ids or [] %}<button class="ev-link mono" data-evidence="{{ e }}" type="button">{{ e }}</button>{% endfor %}</td></tr>{% endfor %}
+        </tbody></table></div>
+        {% endif %}
+
+        {% if report.detections and audience != 'executive' %}
+        <h2>Detection outputs</h2>
+        {% for d in report.detections %}
+        <div class="report-detection"><h3>{{ d.title }} <span class="muted">· {{ d.type_label }} · {{ d.status.replace('_', ' ') }}</span></h3>{% if d.summary %}<p>{{ d.summary }}</p>{% endif %}{% if d.rule_text and audience in ['analyst', 'lead'] %}<pre class="code-block">{{ d.rule_text }}</pre>{% endif %}</div>
+        {% endfor %}
+        {% endif %}
+
+        {% if report.coverage_conflicts and audience != 'executive' %}
+        <h2>Coverage that Volk could not confirm</h2>
+        <ul class="report-list">{% for c in report.coverage_conflicts %}<li>{{ c }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if report.coverage_gaps and audience != 'executive' %}
+        <h2>Coverage gaps</h2>
+        <ul class="report-list">
+          {% for g in report.coverage_gaps %}<li><strong>{{ g.data_source }}</strong> — {{ g.gap }} <em>Impact:</em> {{ g.impact }} <em>Recommendation:</em> {{ g.recommendation }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+
+        {% if report.recommendations %}
+        <h2>Recommendations</h2><ol class="report-list">{% for r in report.recommendations %}<li>{{ r }}</li>{% endfor %}</ol>
+        {% endif %}
+        {% if report.next_steps %}
+        <h2>Next steps</h2><ul class="report-list">{% for h in report.next_steps %}<li>{{ h }}</li>{% endfor %}</ul>
+        {% endif %}
+        {% if report.customer_notice %}
+        <h2>Stakeholder update</h2><blockquote class="notice">{{ report.customer_notice }}</blockquote>
+        {% endif %}
+        {% if report.closure_notes %}
+        <h2>Closing</h2>{% for n in report.closure_notes %}<p>{{ n }}</p>{% endfor %}
+        {% endif %}
+        <p class="fineprint">Generated by Volk. Read-only: no containment action was executed. Check findings and recommendations before you act on them.</p>
+      </div>
+      {% endif %}
+  </div>
+</section>
+
+<dialog id="outcomeDialog" class="modal">
+  <div class="modal-head"><h2>Record hunt outcome</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <p class="muted">Each outcome has a required next action.</p>
+    <form id="outcomeForm" class="stack">
+      <label class="field"><span>Outcome</span>
+        <select name="outcome" id="outcomeSelect">
+          {% for key, o in OUTCOMES.items() %}<option value="{{ key }}" {% if key == (data.outcome_recommendation or '') %}selected{% endif %}>{{ o.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <div class="outcome-help" id="outcomeHelp" aria-live="polite"></div>
+      <label class="field"><span>Decision note</span><textarea name="note" rows="3" placeholder="Why this outcome? What evidence supports it?" required></textarea></label>
+      <label class="check-line" id="outcomeOverride" hidden><input type="checkbox" name="override_limits"> <span>I accept these limits and record the outcome on my own judgement.</span></label>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary" id="outcomeSubmit">Record outcome &amp; advance</button></div>
+      <div class="alert alert-danger" id="outcomeError" hidden></div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="escalateDialog" class="modal" aria-labelledby="escalateTitle">
+  <div class="modal-head"><h2 id="escalateTitle">Escalate to Incident Response</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="escalateForm" class="stack">
+      <div class="escalate-context" id="escalateContext" aria-live="polite"></div>
+      <div id="escalateSuggestion"></div>
+      <fieldset class="radio-list"><legend>Severity for the incident <em>*</em></legend>
+        {% for key, meaning in [('critical', 'Serious damage is happening or could happen at any moment. Respond now.'), ('high', 'Important systems or accounts are affected, or the attack could spread. Respond quickly.'), ('medium', 'Limited effect so far, but it needs an investigation soon.'), ('low', 'A small sign that may belong to something bigger. Look for related activity, and raise the severity if you find any.')] %}
+        <label><input type="radio" name="severity" value="{{ key }}" required data-missing="Choose a severity."><span>{{ SEVERITIES[key] }}<span class="muted" data-suggested="{{ key }}" hidden> (suggested by Volk)</span><small>{{ meaning }}</small></span></label>
+        {% endfor %}
+      </fieldset>
+      <label class="field"><span>Why this severity, and what matters for the incident? <em id="escalateStar" hidden>*</em></span><textarea name="note" rows="3" maxlength="2000" placeholder="For example: low, but the same account signed in on two servers."></textarea><small id="escalateWhy">Optional.</small></label>
+      <p class="muted small">This creates a linked incident with its own copy of the evidence. It does <strong>not</strong> perform any containment action.</p>
+      <div class="alert alert-danger" id="escalateError" role="alert" hidden></div>
+      <p class="escalate-busy" id="escalateBusy" role="status"></p>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Create linked incident</button></div>
+    </form>
+  </div>
+</dialog>
+
+{% if case.status == 'open' %}
+<dialog id="closeDialog" class="modal" aria-labelledby="closeTitle">
+  <div class="modal-head"><h2 id="closeTitle">Close case</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="closeForm" class="stack">
+      {% if open_points and open_points.points %}
+      <div class="open-points"><h3>Still open</h3><p class="muted small">You can close the case anyway. These points are stored with it.</p>
+        <ul>{% for p in open_points.points %}<li><span>{{ p.text }}</span><button class="btn btn-xs" type="button" data-point="{{ p.target }}">Show<span class="sr-only">: {{ p.text }}</span></button></li>{% endfor %}</ul>
+        {% if open_points.more %}<p class="muted small">and {{ open_points.more }} more</p>{% endif %}</div>
+      {% endif %}
+      {% if is_hunt and not case.outcome %}
+      <label class="field"><span>Outcome <em>*</em></span><select name="outcome" id="closeOutcome" required><option value="">Choose the outcome</option>{% for key, o in OUTCOMES.items() %}<option value="{{ key }}">{{ o.label }}{% if key == data.outcome_recommendation %} (suggested by the AI){% endif %}</option>{% endfor %}</select></label>
+      <div class="outcome-help" id="closeOutcomeHelp" aria-live="polite" hidden></div>
+      {% endif %}
+      {% if not is_hunt %}
+      <label class="field"><span>Response disposition <em>*</em></span><select name="disposition" id="closeDisposition" required><option value="">Choose the disposition</option>{% for key, label in INCIDENT_DISPOSITIONS.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select><small>Stored with the closure and the reason you write below.</small></label>
+      {% endif %}
+      <label class="field"><span>Reason for closing <em>*</em></span><textarea name="reason" rows="4" maxlength="2000" required placeholder="What did you find, and why is the case finished?">{{ outcome_note or '' }}</textarea></label>
+      <p class="muted small">{% if not data.report %}Volk writes the report from what is stored. {% endif %}A closed case is read-only. You can reopen it at any time.</p>
+      <div class="alert alert-danger" id="closeError" role="alert" hidden></div>
+      {% if is_hunt %}<label class="check-line" id="closeOverride" hidden><input type="checkbox" name="override_limits"> <span>{% if case.outcome %}I looked at this and still close the hunt as benign.<small class="why-again">Your earlier decision is kept. Volk asks because a result came in after it and could show a new event. A count without event times can't be compared, so Volk asks about it each time.</small>{% else %}I accept these limits and record the outcome on my own judgement.{% endif %}</span></label>{% endif %}
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="button" class="btn btn-warn" id="stopAndClose" hidden>Stop the run and close</button><button type="submit" class="btn btn-primary">Close case</button></div>
+    </form>
+  </div>
+</dialog>
+{% else %}
+<dialog id="reopenDialog" class="modal" aria-labelledby="reopenTitle">
+  <div class="modal-head"><h2 id="reopenTitle">Reopen case</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="reopenForm" class="stack">
+      <p>The way the case was closed stays readable under Activity.{% if case.outcome == 'benign_explained' %} <strong>The benign outcome is withdrawn, so you record a new outcome before you close the case again.</strong>{% endif %}</p>
+      <label class="field"><span>Reason for reopening <em>*</em></span><textarea name="reason" rows="3" maxlength="2000" required placeholder="What is new, or what is in doubt?"></textarea></label>
+      <div class="alert alert-danger" id="reopenError" role="alert" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Reopen case</button></div>
+    </form>
+  </div>
+</dialog>
+{% endif %}
+
+<dialog id="detectionDialog" class="modal drawer">
+  <div class="modal-head"><h2>Decide on a detection</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <p class="muted" id="detectionDialogText"></p>
+    <form id="detectionForm" class="stack">
+      <input type="hidden" name="detection_id">
+      <input type="hidden" name="status">
+      <label class="field"><span>Note <em id="detNoteStar">*</em></span><textarea name="note" rows="3" maxlength="1000" placeholder="What did you check? Field names, test results, known tuning risks."></textarea></label>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary" id="detectionSubmit">Save</button></div>
+      <div class="alert alert-danger" id="detectionError" hidden></div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="runDialog" class="modal drawer">
+  <div class="modal-head"><h2>Run with options</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="runForm" class="stack">
+      <label class="field"><span>What should the AI look at?</span><textarea name="instruction" rows="5" maxlength="2000" data-voice placeholder="Example: Check whether the same account signed in from other hosts after 14:00 UTC."></textarea><small>Added to the case description for this run only. It cannot loosen the read-only rules.</small></label>
+      {% if providers is defined and providers %}
+      <label class="field"><span>AI model</span><select name="provider_id"{% if no_default %} required{% endif %}><option value="">{{ 'Choose a model' if no_default else 'Workspace default' }}</option>{% for p in providers %}<option value="{{ p.id }}">{{ p.name }}{% if p.model %}, {{ p.model }}{% endif %}{% if p.is_default %} (default){% endif %}</option>{% endfor %}</select></label>
+      {% endif %}
+      <label class="field"><span>Data source</span><select name="connector_id"><option value="">The case's own data source</option>{% for c in connectors %}<option value="{{ c.id }}">{{ c.name }}{{ source_state(c) }}</option>{% endfor %}</select></label>
+      {% if run_skills is defined and run_skills %}
+      <fieldset class="pick-list" id="runSkills">
+        <legend>Skills for this run <small>(optional, choose up to 3)</small></legend>
+        <p class="fineprint">Leave all unchecked and Volk picks automatically by the case's ATT&amp;CK techniques. Selected skills guide the planner; they cannot change read-only rules, evidence or conclusions. <a href="/skills">Manage skills</a></p>
+        {% for s in run_skills %}
+        <label class="check-line"><input type="checkbox" name="skill_ids" value="{{ s.id }}"> <span>{{ s.name }}{% if s.description %}<small>{{ s.description[:180] }}</small>{% endif %}</span></label>
+        {% endfor %}
+      </fieldset>
+      {% else %}
+      <p class="fineprint">No skills are switched on yet. <a href="/skills">Open Skills</a> to enable guidance such as Exposure &amp; social-engineering defense, or leave automatic selection.</p>
+      {% endif %}
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Start run</button></div>
+      <div class="alert alert-danger" id="runFormError" hidden></div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="editDialog" class="modal drawer">
+  <div class="modal-head"><h2>Edit {{ 'hunt' if is_hunt else 'incident' }}</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="editForm" class="stack">
+      <label class="field"><span>Title <em>*</em></span><input name="title" value="{{ case.title }}" required></label>
+      <div class="field-row">
+        <label class="field"><span>Owner</span><input name="owner" value="{{ case.owner or '' }}"></label>
+        <label class="field"><span>Time range</span><select name="time_range">{% for t in ['24h', '7d', '14d', '30d', '90d'] %}<option value="{{ t }}" {% if (data.time_range or '7d') == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+      </div>
+      {% if is_hunt %}
+      <label class="field"><span>Hypothesis <em>*</em></span><textarea name="hypothesis" rows="4" required>{{ data.hypothesis or '' }}</textarea></label>
+      <label class="field"><span>Disproved if <em>*</em></span><textarea name="disproving_condition" rows="3" required>{{ data.disproving_condition or '' }}</textarea></label>
+      <label class="field"><span>Asset scope <em>*</em></span><input name="asset_scope" value="{{ data.asset_scope or '' }}" required></label>
+      {% else %}
+      <label class="field"><span>Severity</span><select name="severity">{% for key in ['critical','high','medium','low'] %}<option value="{{ key }}" {% if key == case.severity %}selected{% endif %}>{{ SEVERITIES[key] }}</option>{% endfor %}</select></label>
+      <label class="field"><span>Alert source</span><input name="alert_source" value="{{ data.alert_source or '' }}"></label>
+      <label class="field"><span>Description</span><textarea name="description" rows="4">{{ data.description or '' }}</textarea></label>
+      <label class="field"><span>Affected assets</span><textarea name="affected_assets" rows="2" data-names>{{ (data.affected_assets or [])|join(', ') }}</textarea><small>One per line, or separated by commas or semicolons.<span class="names-count" aria-live="polite"></span></small></label>
+      <label class="field"><span>Affected identities</span><textarea name="affected_identities" rows="2" data-names>{{ (data.affected_identities or [])|join(', ') }}</textarea><small>One per line, or separated by commas or semicolons.<span class="names-count" aria-live="polite"></span></small></label>
+      {% endif %}
+      <label class="field"><span>ATT&amp;CK techniques</span><input name="technique_ids" value="{{ (data.technique_ids or [])|join(', ') }}"></label>
+      <label class="field"><span>Scope notes</span><textarea name="scope_notes" rows="2">{{ data.scope_notes or '' }}</textarea></label>
+      <p class="fineprint">Changes apply to the next AI run. Existing evidence and findings stay as they are, and the old values are kept in the audit log.</p>
+      <div class="alert alert-danger" id="editError" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save changes</button></div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="ruleDialog" class="modal drawer">
+  <div class="modal-head"><h2>Add a rule for this case</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="ruleForm" class="stack">
+      <fieldset class="radio-list"><legend>Kind of rule</legend>
+        <label><input type="radio" name="kind" value="deny" checked><span>Never<small>Something the AI must stay away from.</small></span></label>
+        <label><input type="radio" name="kind" value="allow"><span>Allowed<small>Guidance about what is in scope. Not enforced.</small></span></label>
+      </fieldset>
+      <label class="field"><span>Rule <em>*</em></span><textarea name="text" rows="3" required maxlength="500" placeholder="Do not query the domain controllers."></textarea></label>
+      <label class="field" id="patternField"><span>Block queries that match (optional)</span><input name="pattern" class="mono" placeholder="DC0[1-3]"><small>A regular expression. With it, Volk refuses matching queries and tool calls. Without it, the rule is only an instruction to the AI.</small></label>
+      <div class="alert alert-danger" id="ruleError" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Add rule</button></div>
+    </form>
+  </div>
+</dialog>
+{% if case.status == 'open' %}
+<dialog id="findingDialog" class="modal drawer">
+  <div class="modal-head"><h2>Add finding</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    {% if evidence %}
+    <form id="findingForm" class="stack">
+      <label class="field"><span>Title <em>*</em></span><input name="title" required maxlength="300" placeholder="What happened, and on which computer"></label>
+      <label class="field"><span>Severity <em>*</em></span><select name="severity" required><option value="">Choose</option>{% for k, v in SEVERITIES.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+      <label class="field"><span>Description <em>*</em></span><textarea name="description" rows="4" required maxlength="4000" placeholder="What did you see, and why does it matter?"></textarea></label>
+      <label class="field"><span>Affected computers</span><input name="hosts" placeholder="WS-021, WS-022"><small>Separate several names with commas. Leave this empty if you don't know yet.</small></label>
+      <fieldset class="pick-list"><legend>Evidence that shows it <em>*</em></legend>
+        <small>A row number adds a quote from that row. The numbers are in the evidence view.</small>
+        <div>{% for e in evidence %}<div class="pick"><label class="check-line"><input type="checkbox" name="evidence" value="{{ e.id }}"><span><b>{{ e.title }}</b><small class="mono">{{ e.id }}, {{ e.row_count }} row{{ '' if e.row_count == 1 else 's' }}</small></span></label><label class="pick-row"><span>Row<span class="sr-only"> of {{ e.id }}</span></span><input type="number" min="1" step="1" data-row-of="{{ e.id }}" disabled></label></div>{% endfor %}</div>
+      </fieldset>
+      <div class="alert alert-danger" id="findingError" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Add finding</button></div>
+    </form>
+    {% else %}<p>A finding needs at least one evidence record that shows it. This case has none yet. Run a query on the Evidence tab first.</p>{% endif %}
+  </div>
+</dialog>
+<dialog id="planDialog" class="modal drawer">
+  <div class="modal-head"><h2>{{ 'Change your plan' if manual_plan else 'Write a plan' }}</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="planForm" class="stack">
+      <label class="field"><span>Plan <em>*</em></span><textarea name="text" rows="9" required minlength="10" maxlength="8000" placeholder="What will you search for, and where?">{{ manual_plan.text if manual_plan else '' }}</textarea><small>It stands next to the AI's plan. An AI run does not replace it.</small></label>
+      {% if not is_hunt %}
+      <fieldset class="plan-actions"><legend>Recommended response actions</legend>
+        <small>Optional. Volk executes none of them. {% if response_plan.actions %}New actions are added to the {{ response_plan.actions|length }} already in the case.{% endif %}</small>
+        <div id="planActions"></div>
+        <button class="btn btn-sm" type="button" id="addPlanAction">{{ icon("plus") }} Add action</button>
+      </fieldset>
+      <template id="planActionTpl"><div class="plan-action"><label class="field"><span>Action <em>*</em></span><select data-k="action" required><option value="">Choose</option>{% for k, v in [('isolate_host', 'Isolate host'), ('quarantine_file', 'Quarantine file'), ('kill_process', 'Stop process'), ('disable_user', 'Disable user'), ('revoke_sessions', 'Revoke sessions'), ('reset_password', 'Reset password'), ('block_domain', 'Block domain'), ('block_hash', 'Block file hash')] %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label><label class="field"><span>Target <em>*</em></span><input data-k="target" required maxlength="500"></label><label class="field"><span>Reason</span><input data-k="rationale" maxlength="500"></label><button class="btn btn-xs btn-ghost-danger" type="button" data-drop>Remove<span class="sr-only"> this action</span></button></div></template>
+      {% endif %}
+      <div class="alert alert-danger" id="planError" hidden></div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save plan</button></div>
+    </form>
+  </div>
+</dialog>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+window.VOLK_CASE = { escalatedTo: {{ (escalated_to or '')|tojson }}, aiPaused: {{ (ai_paused is defined and ai_paused)|tojson }}, id: {{ case.id|tojson }}, liveRun: {{ (active_run_id if active_run_id is defined and active_run_id else live_run_id)|tojson }}, open: {{ (case.status == 'open')|tojson }}, kind: {{ kind|tojson }}, baseUrl: {{ base_url|tojson }}, phase: {{ case.phase|tojson }}, evidence: {{ evidence|map(attribute='id')|list|tojson }}, outcomeHelp: {{ OUTCOMES|tojson }}, severities: {{ SEVERITIES|tojson }}, findingStatuses: {{ FINDING_STATUSES|tojson }}, questionHash: {{ (question_hash or '')|tojson }} };
+</script>
+<script src="{{ url_for('static', path='exploration-graph.js') }}"></script>
+<script src="{{ url_for('static', path='case.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "_auth.html" %}
+{% from "_macros.html" import secret, marked, go %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<h1>Sign in</h1>
+<p class="login-lede">{{ 'Use your Volk account to access the security platform.' if accounts else 'Enter the password of this workspace.' }}</p>
+{% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/login">
+  <input type="hidden" name="next" value="{{ next }}">
+  {% if accounts %}{{ marked('username', 'Name', 'user', name or '', attrs='autocomplete="username" placeholder="Enter your username"' ~ ('' if name else ' autofocus')) }}{% endif %}
+  {{ secret('password', 'Password', 'current-password', focus=(name or not accounts), placeholder='Enter your password', mark=True) }}
+  {{ go('Sign in') }}
+</form>
+{% endblock %}

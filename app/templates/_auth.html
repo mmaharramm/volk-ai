@@ -1,0 +1,27 @@
+{% from "_macros.html" import icon %}<!doctype html>
+<html lang="en" data-palette="volk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · Volk</title>
+  <link rel="icon" href="{{ url_for('static', path='favicon.ico') }}" sizes="any">
+  <link rel="icon" href="{{ url_for('static', path='favicon.png') }}" type="image/png">
+  {% include "_theme_boot.html" %}  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+</head>
+<body class="login-body">
+  {% include "_icons.html" %}
+  <div class="login-shell">
+{# The picture and the drawn logo are one drawing, so they always scale together. Phones show the part around the logo. #}
+    {% macro peaks(cls, view) %}<svg class="{{ cls }}" viewBox="{{ view }}" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false"><image href="{{ url_for('static', path='volk-peaks.webp') }}" width="1086" height="1448"/><image href="{{ url_for('static', path='volk-dog.svg') }}" x="412.4" y="403.4" width="266.2" height="297.3"/><image href="{{ url_for('static', path='volk-word.svg') }}" x="319.8" y="710" width="452.4" height="89.9"/><text x="261" y="859" textLength="567" lengthAdjust="spacing">DEFENSIVE AI FRAMEWORK</text></svg>{% endmacro %}
+    <div class="login-side" role="img" aria-label="Volk, defensive AI framework">{{ peaks('peaks-tall', '0 0 1086 1448') }}{{ peaks('peaks-low', '0 374 1086 520') }}</div>
+    <main class="login-panel">
+      {% include "_appearance.html" %}
+      <div class="login-card">
+        {% block content %}{% endblock %}
+      </div>
+    </main>
+  </div>
+  <script src="{{ url_for('static', path='appearance.js') }}"></script>
+  <script src="{{ url_for('static', path='auth.js') }}"></script>
+</body>
+</html>

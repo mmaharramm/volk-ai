@@ -1,0 +1,17 @@
+{
+  "key": "mass-cloud-key-theft-misconfigured-sites",
+  "name": "Mass theft of cloud keys from misconfigured websites",
+  "area": "cloud",
+  "needs": "web access logs, proxy and DNS, cloud audit logs and endpoint logs",
+  "description": "Investigates mass scanning of public websites for exposed keys and secrets, theft of cloud credentials and loot stored in attacker cloud storage, matching the Nemesis and ShinyHunters operation reported in December 2024 by CyberCyber Labs and vpnMentor. Covers the chain from scanning to cloud persistence, data theft and extortion.",
+  "guidance": "Question: Which public web servers were scanned or exploited for exposed files and secrets, which cloud credentials were stolen and used, and where was data stored?\n\n1. Check the source: Confirm web server, WAF, proxy and DNS logs, cloud audit logs (CloudTrail, Azure Activity, Entra, Google Cloud Audit Logs) and EDR cover the web servers and cloud accounts. Count web requests, 403/404 patterns and cloud API events per day; note latest time. If a source is missing, search load balancer, CDN and storage logs.\n\n2. Main search: Search from 14 days before the alert until now, at most 14 days after, for scanning of many paths and hosts from few IPs or user agents, requests to exposed files (.env, .git, config, backup, credentials), exploit paths, web shell attempts and unusual 200 responses. Search cloud audit logs for matching credentials from new IPs, ASNs or user agents: IAM user, role or key creation, policy and trust changes, object-storage listing and downloads, snapshot sharing, and new storage resources. Return source IP, user agent, URI, status, host, credential, cloud action, destination and time.\n\n3. Wider search: Query by source IP, user agent, URI pattern, response size, credential, role session, bucket and destination; list every web server and cloud account touched. Search stolen keys reused across victims, credentials in attacker buckets, and resources named after targets.\n\n4. Pivots: For each stolen credential follow its cloud actions: permission checks, IAM changes, new keys, role assumption, storage recon, bulk downloads, snapshot sharing, and storage or compute for hosting and exfiltration. Search web servers for web shells and web-worker persistence.\n\n5. Before and after: Extend 14 days before the alert and forward until now, at most 14 days after; find first scanning, exposed-file access, exploitation, credential use, data access, loot storage and extortion or leak posts.\n\n6. Harmless lookalikes to tell apart: Vulnerability scanners, crawlers, monitoring, testing and approved cloud automation look the same. Search whether user agent matches a scanner, requests come from security team IPs, downloads are public assets, and cloud activity comes from expected service roles.\n\nFor the analyst: validate scanner and cloud owner with change records, check repositories and web roots for exposed .env, .git and config files, rotate exposed keys, compare IAM changes with IaC, review storage permissions, and preserve web, DNS and cloud logs.",
+  "technique_ids": [
+    "T1595.002",
+    "T1190",
+    "T1552.001",
+    "T1078",
+    "T1567"
+  ],
+  "sources": [],
+  "known_test": "In a test web server, request a harmless test file at a path like /.well-known/test.txt and in a test cloud account list a test bucket once; confirm the search returns the web request and cloud API call with source IP, principal and time."
+}

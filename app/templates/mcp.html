@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, choice %}
+{% block title %}MCP servers{% endblock %}
+{% block content %}
+{% set ns = namespace(allowed=0, changed=0, failed=0) %}
+{% for s in servers %}{% if s.status == 'error' %}{% set ns.failed = ns.failed + 1 %}{% endif %}{% for t in tools_by_server.get(s.id) or [] %}{% if t.changed %}{% set ns.changed = ns.changed + 1 %}{% elif t.allowed and s.enabled %}{% set ns.allowed = ns.allowed + 1 %}{% endif %}{% endfor %}{% endfor %}
+<section class="page-head">
+  <div>
+    <h1>MCP servers</h1>
+    <p class="lede">{% if not servers %}Tools the AI can use.{% else %}The AI can use {{ ns.allowed }} tool{{ '' if ns.allowed == 1 else 's' }}.{% if ns.failed %} {{ ns.failed }} server{{ '' if ns.failed == 1 else 's' }} failed to connect.{% endif %}{% if ns.changed %} {{ ns.changed }} tool{{ '' if ns.changed == 1 else 's' }} changed and must be reviewed.{% endif %}{% endif %}</p>
+  </div>
+  {% if may_configure and servers %}<div class="head-actions"><button class="btn btn-primary add-mcp" type="button">{{ icon("plus") }} Add MCP server</button></div>{% endif %}
+</section>
+
+{% if servers %}
+<div class="stack">
+  {% for s in servers %}
+  {% set tools = tools_by_server.get(s.id) or [] %}
+  {# The server refuses changes to a local command while nobody has to sign in. #}
+  {% set locked = s.transport == 'stdio' and not auth_required %}
+  <section class="card mcp-card" aria-labelledby="mcp{{ s.id }}">
+    <div class="card-head">
+      <div><h2 id="mcp{{ s.id }}">{{ s.name }}</h2>
+        <p class="card-state">{% if not s.enabled %}Switched off, so the AI cannot use its tools.{% elif tools %}{{ tools|selectattr('allowed')|list|length }} of {{ tools|length }} tool{{ '' if tools|length == 1 else 's' }} allowed for the AI.{% else %}No tools found yet.{% endif %}{% if s.last_checked_at %} Checked {{ s.last_checked_at[:16].replace('T', ' ') }} UTC.{% endif %}</p></div>
+      <div class="badges">
+        <span class="status-pill {{ 'connected' if s.status == 'connected' else ('error' if s.status == 'error' else 'unverified') }}">{{ {'connected': 'Connected', 'error': 'Connection failed'}.get(s.status, 'Not checked') }}</span>
+        {% if may_configure and (not locked or s.enabled) %}<label class="switch-line"><input type="checkbox" role="switch" class="switch mcp-switch" data-id="{{ s.id }}"{% if locked %} data-oneway data-name="{{ s.name }}"{% endif %}{% if s.enabled %} checked{% endif %}><span>{{ 'On' if s.enabled else 'Off' }}<span class="sr-only">, {{ s.name }}</span></span></label>{% else %}<span class="badge">{{ 'On' if s.enabled else 'Off' }}</span>{% endif %}
+      </div>
+    </div>
+    {% if locked and may_configure %}<p class="muted small">This server is a command on this computer. {{ 'Once it is off, switching it on again' if s.enabled else 'To switch it on' }}{{ ' and editing it need a sign-in. Set' if s.enabled else ' or edit it, first set' }} <code>VOLK_PASSWORD</code> or create an account with <code>volk user add</code>, and restart Volk. </p>{% endif %}
+    {% if s.last_error %}<div class="fix"><p>{{ s.last_error }}</p>{% if may_configure %}<button class="btn btn-sm refresh-mcp" data-id="{{ s.id }}" type="button">Try again</button>{% if not locked %}<button class="btn btn-sm edit-mcp" data-id="{{ s.id }}" type="button">Check settings</button>{% endif %}{% endif %}</div>
+    {% elif not tools %}<div class="fix quiet"><p>Volk has to ask the server which tools it offers.</p>{% if may_configure %}<button class="btn btn-sm btn-primary refresh-mcp" data-id="{{ s.id }}" type="button">Find tools</button>{% endif %}</div>{% endif %}
+    {% if tools %}
+    <ul class="tool-list">
+      {% for t in tools|sort(attribute='name')|sort(attribute='changed', reverse=True) %}
+      <li>
+        <div><code>{{ t.name }}</code><p>{{ (t.description or 'The server gives no description.')[:220] }}{% if t.description and t.description|length > 220 %}…{% endif %}</p></div>
+        <span class="tool-state">{% if t.changed %}<strong class="text-danger">Changed, review again</strong>{% elif not t.read_only %}<strong>Blocked</strong><small>Not marked read-only by the server</small>{% elif t.allowed %}<strong class="text-ok">Allowed</strong>{% else %}<strong>Not allowed</strong>{% endif %}</span>
+        <span class="tool-do">
+          {% if t.allowed and s.enabled %}<button class="btn btn-xs tool-call" data-server="{{ s.id }}" data-tool="{{ t.name }}" data-schema='{{ t.input_schema|tojson|forceescape }}' type="button">Test call</button>{% endif %}
+          {% if t.read_only and may_configure %}<button class="btn btn-xs tool-policy" data-server="{{ s.id }}" data-tool="{{ t.name }}" data-hash="{{ t.definition_hash }}" data-allowed="{{ '1' if t.allowed else '0' }}" type="button">{{ 'Deny' if t.allowed else 'Allow' }}<span class="sr-only"> {{ t.name }}</span></button>{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    <details class="more"><summary>Connection details</summary><div class="kv-list"><div><span>Type</span><span>{{ 'Local command' if s.transport == 'stdio' else 'HTTP' }}</span></div><div><span>{{ 'Command' if s.transport == 'stdio' else 'Address' }}</span><code>{{ s.command ~ ' ' ~ (s.args|join(' ')) if s.transport == 'stdio' else s.url }}</code></div></div></details>
+    {% if may_configure %}
+    <div class="card-actions">
+      {% if tools and not s.last_error %}<button class="btn btn-sm refresh-mcp" data-id="{{ s.id }}" type="button">Check connection and tools</button>{% endif %}
+      {% if not locked %}<button class="btn btn-sm edit-mcp" data-id="{{ s.id }}" type="button">Edit</button>{% endif %}
+      <button class="btn btn-sm btn-ghost-danger delete-mcp" data-id="{{ s.id }}" data-name="{{ s.name }}" type="button">Delete</button>
+    </div>
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card empty"><span class="empty-mark">{{ icon("blocks") }}</span><h2>No MCP server connected</h2><p class="muted">Connect ticketing, asset inventory or other tools.</p>{% if may_configure %}<button class="btn btn-primary add-mcp" type="button">Add an MCP server</button>{% endif %}</div>
+{% endif %}
+
+<details class="card more mt-20">
+  <summary>How tools are controlled</summary>
+  <ul>
+    <li>Every tool starts denied. A person allows each one.</li>
+    <li>Only tools the server marks as read-only (<code>readOnlyHint: true</code>) can be allowed. All others stay blocked.</li>
+    <li>An approval covers what the server declares about a tool, not what the tool does. Check this in the server's source.</li>
+    <li>A tool whose definition changes has to be allowed again.</li>
+    <li>What a tool returns is treated as untrusted data and never as an instruction.</li>
+    <li>Put access tokens in the encrypted <em>headers</em> field.</li>
+  </ul>
+</details>
+
+<dialog id="mcpDialog" class="modal drawer modal-wide">
+  <div class="modal-head"><h2 id="mcpDialogTitle">Add MCP server</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="mcpForm" class="stack">
+      <input type="hidden" name="id">
+      <div class="field-grid">
+        <label class="field"><span>Display name</span><input name="name" placeholder="e.g. Ticket system" maxlength="80" required></label>
+        {{ choice('transport', 'Connection', [('http', 'HTTP', 'A server with an address'), ('sse', 'SSE', 'An HTTP server using server-sent events'), ('streamable-http', 'Streamable HTTP', 'An HTTP server using streamable HTTP'), ('stdio', 'Local command', 'Volk starts a program on this computer')], id='mcpTransport') }}
+        <label class="field span-2" id="mcpCommandField"><span>Command</span><input name="command" placeholder="e.g. python or npx or /usr/local/bin/ticket-mcp"></label>
+        <label class="field span-2" id="mcpArgsField"><span>Arguments <small>(one per line, or a JSON array)</small></span><textarea name="args" rows="3" placeholder="/opt/tools/ticketing_server.py"></textarea></label>
+        <label class="field span-2" id="mcpUrlField" hidden><span>Server URL</span><input name="url" placeholder="https://mcp.internal.example/mcp"></label>
+        <label class="field span-2" id="mcpEnvField"><span>Environment variables <small>(JSON object, optional; encrypted)</small></span><textarea name="env" rows="2" placeholder='{"API_TOKEN": "..."}'></textarea></label>
+        <label class="field span-2" id="mcpHeadersField" hidden><span>HTTP headers <small>(JSON object, optional; encrypted — e.g. Authorization)</small></span><textarea name="headers" rows="2" placeholder='{"Authorization": "Bearer ..."}'></textarea></label>
+      </div>
+      {% if not auth_required %}<div class="callout" id="mcpLocked">A local command can only be added when people have to sign in. Set <code>VOLK_PASSWORD</code> or create an account with <code>volk user add</code>, and restart Volk. An HTTP server works without this.</div>{% endif %}
+      <label class="check-line"><input type="checkbox" name="enabled" checked> <span>Enable server (tools still require explicit allow-listing)</span></label>
+      <p class="fineprint">Volk launches stdio commands on the host under its own user; only add servers you trust. Tool discovery runs immediately after saving. Editing leaves stored secrets intact unless you enter new values.</p>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save &amp; discover tools</button></div>
+      <div class="alert alert-danger" id="mcpError" hidden></div>
+    </form>
+  </div>
+</dialog>
+
+<dialog id="mcpCallDialog" class="modal drawer">
+  <div class="modal-head"><h2 id="mcpCallTitle">Test read-only MCP call</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="mcpCallForm" class="stack">
+      <input type="hidden" name="server_id"><input type="hidden" name="tool">
+      <label class="field"><span>Arguments (JSON object)</span><textarea name="arguments" rows="3" placeholder="{}"></textarea></label>
+      <p class="fineprint" id="mcpCallHint"></p>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Run read-only tool</button></div>
+      <div class="alert alert-danger" id="mcpCallError" hidden></div>
+      <pre class="code-block" id="mcpCallResult" hidden></pre>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script id="mcpData" type="application/json">{{ servers|tojson }}</script>
+<script>
+(function () {
+  const servers = JSON.parse(document.getElementById('mcpData').textContent || '[]');
+  const byId = Object.fromEntries(servers.map(s => [String(s.id), s]));
+  const form = document.getElementById('mcpForm'); const errEl = document.getElementById('mcpError');
+  const transport = Volk.choice('mcpTransport');
+  function syncTransport() {
+    const isHttp = transport.value !== 'stdio';
+    document.getElementById('mcpUrlField').hidden = !isHttp;
+    document.getElementById('mcpHeadersField').hidden = !isHttp;
+    document.getElementById('mcpCommandField').hidden = isHttp;
+    document.getElementById('mcpArgsField').hidden = isHttp;
+    document.getElementById('mcpEnvField').hidden = isHttp;
+    const locked = document.getElementById('mcpLocked'); if (locked) { locked.hidden = isHttp; form.querySelector('button[type="submit"]').disabled = !isHttp; }
+  }
+  transport.addEventListener('change', syncTransport);
+  function openForm(s) {
+    form.reset(); errEl.hidden = true; form.querySelector('[name="id"]').value = s ? s.id : '';
+    document.getElementById('mcpDialogTitle').textContent = s ? 'Edit MCP server' : 'Add MCP server';
+    if (s) { form.querySelector('[name="name"]').value = s.name; transport.value = s.transport; form.querySelector('[name="command"]').value = s.command || ''; form.querySelector('[name="args"]').value = (s.args || []).join('\n'); form.querySelector('[name="url"]').value = s.url || ''; form.querySelector('[name="enabled"]').checked = !!s.enabled; }
+    else { transport.value = document.getElementById('mcpLocked') ? 'http' : 'stdio'; form.querySelector('[name="enabled"]').checked = true; }
+    // Never prefill secrets. Make it clear blank keeps existing.
+    form.querySelector('[name="env"]').value = ''; form.querySelector('[name="env"]').placeholder = s && s.has_env ? 'Secrets stored — leave blank to keep unchanged' : '{"API_TOKEN": "..."}';
+    form.querySelector('[name="headers"]').value = ''; form.querySelector('[name="headers"]').placeholder = s && s.has_headers ? 'Headers stored — leave blank to keep unchanged' : '{"Authorization": "Bearer ..."}';
+    syncTransport(); Volk.openDialog('mcpDialog');
+  }
+  document.querySelectorAll('.add-mcp').forEach(b => b.addEventListener('click', () => openForm(null)));
+  document.querySelectorAll('.mcp-switch').forEach(b => b.addEventListener('change', async () => {
+    if (b.dataset.oneway !== undefined && !await Volk.confirm('Switch off this server?', 'Volk has no sign-in yet. Until it has one, you cannot switch "' + b.dataset.name + '" on again.', 'Switch off', true)) { b.checked = true; return; }
+    b.disabled = true;
+    try { await Volk.api('/api/mcp-servers/' + b.dataset.id, 'POST', { enabled: b.checked }); Volk.toast(b.checked ? 'Server switched on.' : 'Server switched off. The AI can no longer use its tools.', 'ok'); setTimeout(() => location.reload(), 500); }
+    catch (e) { Volk.toast(e.message, 'err'); b.checked = !b.checked; b.disabled = false; }
+  }));
+  document.querySelectorAll('.edit-mcp').forEach(b => b.addEventListener('click', () => openForm(byId[b.dataset.id])));
+  document.querySelectorAll('.refresh-mcp').forEach(b => b.addEventListener('click', async () => {
+    const label = b.textContent; b.disabled = true; b.textContent = 'Connecting…';
+    try { const r = await Volk.api('/api/mcp-servers/' + b.dataset.id + '/refresh', 'POST', {}); Volk.toast('Connected, ' + r.tools + (r.tools === 1 ? ' tool' : ' tools') + ' found.', 'ok'); setTimeout(() => location.reload(), 500); }
+    catch (e) { Volk.toast(e.message, 'err'); setTimeout(() => location.reload(), 1200); b.textContent = label; }
+  }));
+  document.querySelectorAll('.delete-mcp').forEach(b => b.addEventListener('click', async () => { if (!await Volk.confirm('Delete MCP server?', '"' + b.dataset.name + '" and its stored secrets and tool policies will be removed.', 'Delete', true)) return; try { await Volk.api('/api/mcp-servers/' + b.dataset.id, 'DELETE'); location.reload(); } catch (e) { Volk.toast(e.message, 'err'); } }));
+  document.querySelectorAll('.tool-policy').forEach(b => b.addEventListener('click', async () => {
+    const allow = b.dataset.allowed !== '1';
+    try { await Volk.api('/api/mcp-servers/' + b.dataset.server + '/tools/' + encodeURIComponent(b.dataset.tool), 'POST', { allowed: allow, definition_hash: b.dataset.hash }); Volk.toast(allow ? 'The AI may now use this tool.' : 'The AI can no longer use this tool.', 'ok'); setTimeout(() => location.reload(), 350); }
+    catch (e) { Volk.toast(e.message, 'err'); }
+  }));
+  const callForm = document.getElementById('mcpCallForm');
+  document.querySelectorAll('.tool-call').forEach(b => b.addEventListener('click', () => {
+    callForm.reset(); document.getElementById('mcpCallError').hidden = true; document.getElementById('mcpCallResult').hidden = true;
+    callForm.querySelector('[name="server_id"]').value = b.dataset.server; callForm.querySelector('[name="tool"]').value = b.dataset.tool;
+    document.getElementById('mcpCallTitle').textContent = 'Test read-only call · ' + b.dataset.tool;
+    document.getElementById('mcpCallHint').textContent = 'Input schema: ' + (b.dataset.schema || '{}');
+    callForm.querySelector('[name="arguments"]').value = '{}';
+    Volk.openDialog('mcpCallDialog');
+  }));
+  callForm.addEventListener('submit', async (e) => {
+    e.preventDefault(); const fd = new FormData(callForm); const errEl2 = document.getElementById('mcpCallError'); const out = document.getElementById('mcpCallResult');
+    errEl2.hidden = true; out.hidden = true;
+    let args = {}; try { args = JSON.parse(fd.get('arguments') || '{}'); if (typeof args !== 'object' || Array.isArray(args)) throw new Error('Arguments must be a JSON object.'); } catch (err) { errEl2.textContent = 'Invalid JSON arguments: ' + err.message; errEl2.hidden = false; return; }
+    const submit = callForm.querySelector('button[type="submit"]'); submit.disabled = true; submit.textContent = 'Calling…';
+    try { const res = await Volk.api('/api/mcp-servers/' + fd.get('server_id') + '/call', 'POST', { tool: fd.get('tool'), arguments: args }); out.textContent = JSON.stringify(res.result, null, 2); out.hidden = false; }
+    catch (err) { errEl2.textContent = err.message; errEl2.hidden = false; }
+    submit.disabled = false; submit.textContent = 'Run read-only tool';
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); errEl.hidden = true; const fd = new FormData(form); const id = fd.get('id');
+    const payload = { name: fd.get('name') || '', transport: fd.get('transport'), command: fd.get('command') || '', args: fd.get('args') || '', url: fd.get('url') || '', enabled: fd.get('enabled') === 'on' };
+    for (const k of ['env', 'headers']) {
+      const raw = (fd.get(k) || '').trim(); if (raw) { try { const obj = JSON.parse(raw); if (typeof obj !== 'object' || Array.isArray(obj)) throw new Error(); payload[k] = obj; } catch { errEl.textContent = k + ' must be a JSON object, e.g. {"Authorization": "Bearer ..."}'; errEl.hidden = false; return; } }
+    }
+    const submit = form.querySelector('button[type="submit"]'); submit.disabled = true; submit.textContent = 'Saving…';
+    try {
+      if (id) { await Volk.api('/api/mcp-servers/' + id, 'POST', payload); Volk.closeDialog('mcpDialog'); Volk.toast('MCP server saved. Check the connection to load its tools again.', 'ok'); setTimeout(() => location.reload(), 500); }
+      else { const res = await Volk.api('/api/mcp-servers', 'POST', payload); Volk.closeDialog('mcpDialog'); Volk.toast(res.ok ? 'MCP server added; ' + res.tools + ' tool(s) discovered (all start denied).' : (res.error || 'Saved with discovery error.'), res.ok ? 'ok' : 'err'); setTimeout(() => location.reload(), 900); }
+    } catch (err) { errEl.textContent = err.message; errEl.hidden = false; submit.disabled = false; submit.textContent = 'Save & discover tools'; }
+  });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% from "_macros.html" import icon %}<div class="appearance">
+  <div class="palette-pick">
+    <button class="icon-btn" id="paletteBtn" type="button" aria-label="Colour theme" title="Colour theme" aria-expanded="false" aria-controls="paletteMenu">{{ icon('palette') }}<span class="palette-dot" aria-hidden="true"></span></button>
+    <fieldset class="palette-menu" id="paletteMenu" hidden>
+      <legend>Colour theme</legend>
+      {% for key, label in [('volk', 'Volk'), ('graphite', 'Graphite'), ('midnight', 'Midnight blue'), ('crimson', 'Crimson'), ('sand', 'Sand')] %}
+      <label><input type="radio" name="palette" value="{{ key }}"><span class="sample sample-{{ key }}" aria-hidden="true"></span><span>{{ label }}</span>{{ icon('check') }}</label>
+      {% endfor %}
+    </fieldset>
+  </div>
+  <button class="icon-btn theme-btn" id="themeBtn" type="button" aria-label="Switch between light and dark theme" title="Light or dark theme">
+    <svg class="ico i-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ico i-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+  </button>
+</div>

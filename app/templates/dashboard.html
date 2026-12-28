@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% from "_case_table.html" import case_table %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Overview</h1>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/tell">Tell something</a>
+    <a class="btn" href="/incidents/new">New incident</a>
+    <a class="btn btn-primary" href="/hunts/new">{{ icon("plus") }} New hunt</a>
+  </div>
+</section>
+
+{% set must_set_up = not onboarding.real_connector or not onboarding.real_provider %}
+{% macro setup() %}
+<section class="card onboarding-card mt-20">
+  <div class="card-head"><h2>Workspace setup</h2></div>
+  <p class="muted">Test a data source first. You can investigate manually in Query Lab. AI and enrichment tools are optional.</p>
+  <div class="setup-grid">
+    {% for href, name, ready, hint in [
+      ('/connectors', 'Data source', onboarding.real_connector, 'Connect and test a SIEM or EDR'),
+      ('/providers', 'AI model', onboarding.real_provider, 'Choose and test a model'),
+      ('/intel', 'Threat intelligence', onboarding.real_ti, 'Set up indicator lookups'),
+      ('/mcp', 'MCP tools', onboarding.mcp, 'Review tools and permissions')
+    ] %}
+    <a class="setup-item {{ 'done' if ready else '' }}" href="{{ href }}">
+      <span class="setup-check">{{ icon("check") if ready else loop.index }}</span>
+      <div><strong>{{ name }}</strong><span>{{ ('Enabled' if href == '/mcp' else 'Last test passed') if ready else hint }}</span></div>
+      {{ icon("arrow-right") }}
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endmacro %}
+{% macro figure(href, sign, label, n, id='', note='') %}<a class="figure" href="{{ href }}">{{ icon(sign) }}<span class="figure-label">{{ label }}</span><span class="figure-num">{{ n }}<small{% if id %} id="{{ id }}"{% endif %}>{{ note }}</small></span></a>{% endmacro %}
+<div class="figures">
+  {{ figure('/hunts', 'hunt', 'Open hunts', metrics.open_hunts) }}
+  {{ figure('/incidents', 'incident', 'Open incidents', metrics.open_incidents) }}
+  {{ figure('/findings', 'finding', 'Findings to decide', nav_counts.findings, 'figCritical') }}
+  {{ figure('/connectors', 'plug', 'Data sources', counts.connectors, 'figFailing', ('not tested' if counts.connectors_untested == counts.connectors else counts.connectors_untested ~ ' not tested') if counts.connectors_untested else '' if counts.connectors else 'None connected') }}
+</div>
+
+
+<div class="tab-grid home-grid">
+  <section class="card table-card is-live" id="attention" aria-labelledby="attnTitle">
+    <div class="card-head"><div><h2 id="attnTitle" tabindex="-1">Action required</h2><p class="muted small" id="attnCount"></p></div><span class="fresh" id="attnFresh"></span></div>
+    <p id="attnError" class="alert alert-danger" role="alert" hidden></p>
+    <div class="attn-list" id="attnList"><p class="muted">Loading…</p></div>
+  </section>
+  <section class="card" aria-labelledby="srcTitle">
+    <div class="card-head"><h2 id="srcTitle">Data sources</h2></div>
+    {% if counts.connectors %}
+    <div class="stat-list"><div><span>Enabled</span><strong>{{ counts.connectors }}</strong></div><div><span>Last connection test passed</span><strong id="srcPassed">{{ onboarding.tested }}</strong></div><div><span>Never tested</span><strong id="srcUntested">{{ counts.connectors_untested }}</strong></div><div><span>Last connection test failed</span><strong id="srcFailing">{{ onboarding.failed }}</strong></div></div>
+    <ul class="src-list" id="srcList" hidden></ul>
+    <a class="btn btn-sm mt-8" href="/connectors">View data sources</a>
+    {% else %}<p class="muted">No data source is switched on.</p><a class="btn btn-sm" href="/connectors">Open data sources</a>{% endif %}
+  </section>
+</div>
+
+{% if must_set_up %}{{ setup() }}{% endif %}
+
+<section class="card case-card mt-20">
+  <div class="card-head"><h2>Recent cases</h2><span class="links"><a href="/hunts">All hunts</a><a href="/incidents">All incidents</a></span></div>
+  {% if metrics.recent_cases %}{{ case_table(metrics.recent_cases) }}
+  {% else %}<div class="empty small-empty"><span class="empty-mark">{{ icon("hunt") }}</span><h3>No cases yet</h3><p>Start a hunt, open an incident from an alert, or <a href="/tell">tell something you noticed</a>.</p><a class="btn btn-sm" href="/hunts/new">Create a hunt</a></div>{% endif %}
+</section>
+
+
+<details class="card more mt-20" id="programMetrics">
+  <summary>Program metrics</summary>
+      <div class="health-list">
+        <div class="health-row"><span>Hunts with a recorded outcome</span><strong>{{ metrics.finalized_hunts }}</strong></div>
+        <div class="health-row"><span>Detection content created</span><strong>{{ metrics.detection_content_created }} <small>({{ metrics.pending_detection_reviews }} pending)</small></strong></div>
+        <div class="health-row"><span>Visibility gaps recorded</span><strong>{{ metrics.visibility_gaps }}</strong></div>
+        <div class="health-row"><span>New hypotheses returned to backlog</span><strong>{{ metrics.new_hypotheses }}</strong></div>
+        <div class="health-row"><span>Evidence records collected</span><strong>{{ metrics.evidence_total }}</strong></div>
+      </div>
+      {% if metrics.techniques %}
+      <div class="tag-block">
+        <div class="mini-label">ATT&CK techniques observed in evidence-backed findings</div>
+        <div class="tags">{% for tech, n in metrics.techniques.items() %}<span class="tech-tag">{{ tech }} <em>×{{ n }}</em></span>{% endfor %}</div>
+      </div>
+      {% endif %}
+      {% if metrics.outcomes %}
+      <div class="tag-block">
+        <div class="mini-label">Hunt outcomes recorded</div>
+        <div class="outcome-bars">
+          {# "Benign" against Volk's checks is a person's judgement and gets its own bar. #}
+          {% set own = metrics.benign_by_person or 0 %}{% set bars = [] %}
+          {% for key, n in metrics.outcomes.items() %}
+          {% if key == 'benign_explained' and own %}{% if n > own %}{% set _ = bars.append((OUTCOMES[key].label, n - own)) %}{% endif %}{% set _ = bars.append(('Benign, recorded by a person', own)) %}
+          {% else %}{% set _ = bars.append((OUTCOMES.get(key, {}).get('label', key), n)) %}{% endif %}
+          {% endfor %}
+          {% for label, n in bars %}
+          <div class="outcome-row"><span>{{ label }}</span><div class="bar"><i style="width: {{ (n / (metrics.finalized_hunts or 1) * 100)|round(0)|int }}%"></i></div><b>{{ n }}</b></div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+</details>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, list = document.getElementById('attnList'), LIMIT = 8, SOURCES = {{ counts.connectors }}, ADMIN = {{ may.sources|tojson }};
+  const WHY = { failed: 'AI run failed', error: 'AI run failed', partial: 'AI run incomplete', no_data: 'No evidence collected', invalid_model_output: 'AI answer unusable', budget_reached: 'Token limit reached', cancelled: 'AI run stopped', interrupted: 'AI run interrupted' };
+  const TONE = { 1: 'bad', 2: 'hot', 3: 'warn' };
+  const link = (id, hash) => (String(id).startsWith('INC') ? '/incidents/' : '/hunts/') + encodeURIComponent(id) + (hash || '');
+  // [what, about, where, button]
+  const ROW = {
+    undecided_findings: x => [(x.severity === 'critical' ? 'Critical' : 'High-severity') + ' finding awaiting decision', x.title, link(x.case_id, '#panel-findings'), 'Review'],
+    injection_warnings: x => ['Possible prompt injection in evidence', x.title + ', ' + x.case_title, link(x.case_id, '#panel-evidence'), 'Review'],
+    unhealthy_connectors: x => ['Data source failing', x.name + (x.last_error ? ': ' + x.last_error : ''), '/connectors', 'Open', x.id],
+    failed_runs: x => [WHY[x.run_outcome] || 'AI run failed', (x.case_title || x.case_id) + (x.error ? ': ' + x.error : ''), link(x.case_id, '#panel-runs'), 'Open'],
+    late_results: x => [x.lost ? 'Late result could not be added' : 'Result arrived after closing', x.title + (x.source ? ' from ' + x.source : '') + ', ' + x.case_title, link(x.case_id, ''), x.lost ? 'Open' : 'Review'],
+    cases_ready_to_close: x => ['Review for closure', x.title, link(x.case_id, '#panel-report'), 'Open'],
+    detections_awaiting_review: x => ['Detection awaiting decision', x.title, x.case_id ? link(x.case_id, '#panel-detections') : '/detections', 'Review']
+  };
+  const when = (x) => { const t = x.created_at || x.started_at; return t ? t.slice(0, 16).replace('T', ' ') + ' UTC' : ''; };
+  const KIND = { undecided_findings: ['finding', 'findings'], injection_warnings: ['prompt injection warning', 'prompt injection warnings'], unhealthy_connectors: ['data source', 'data sources'], failed_runs: ['AI run', 'AI runs'], late_results: ['late result', 'late results'], cases_ready_to_close: ['case ready to close', 'cases ready to close'], detections_awaiting_review: ['detection', 'detections'] };
+  let all = false, generation = 0, testing = false;
+  async function load() {
+    if (testing) return;
+    const turn = ++generation, error = document.getElementById('attnError');
+    let a;
+    try { a = await V.api('/api/attention'); } catch (e) {
+      if (turn !== generation) return;
+      document.getElementById('attnFresh').textContent = '';
+      const previous = list.querySelector('.attn-row');
+      if (!previous) list.replaceChildren();
+      error.textContent = (previous ? 'Showing previous results. ' : '') + 'Could not refresh the action list. ' + e.message;
+      error.hidden = false;
+      return;
+    }
+    if (turn !== generation) return;
+    if (a.source_counts && a.source_counts.enabled !== SOURCES) {
+      error.textContent = 'Enabled data sources have changed. Refresh this page for the latest counts.';
+      error.hidden = false;
+    } else error.hidden = true;
+    V.fresh(document.getElementById('attnFresh'), a.generated_at);
+    document.getElementById('attnCount').textContent = Object.keys(KIND).map(k => [a.items.filter(x => x.kind === k).length, KIND[k]]).filter(x => x[0]).map(x => x[0] + ' ' + x[1][x[0] === 1 ? 0 : 1]).join(', ');
+    const drafts = a.items.filter(x => x.kind === 'detections_awaiting_review');
+    const rows = a.items.filter(x => ROW[x.kind] && (drafts.length < 2 || x.kind !== 'detections_awaiting_review')).map(x => { const r = ROW[x.kind](x); return [TONE[x.level] || '', ...r.slice(0, 4), when(x), r[4]]; });
+    const cases = new Set(drafts.map(d => d.case_id)).size;
+    if (drafts.length > 1) rows.push(['', drafts.length + ' detections awaiting decision', 'In ' + cases + (cases === 1 ? ' case' : ' cases'), '/detections', 'Review', '']);
+    const show = all ? rows : rows.slice(0, LIMIT);
+    const active = list.contains(document.activeElement) ? document.activeElement : null;
+    const held = active && active.getAttribute('href');
+    const heldTest = active && active.dataset.test;
+    const more = active && active.id === 'attnMore';
+    list.innerHTML = rows.length ? show.map(r => ADMIN && r[6] ? '<div class="attn-row"><span class="sev-dot ' + r[0] + '" aria-hidden="true"></span><span><strong><a href="' + esc(r[3]) + '">' + esc(r[1]) + '</a></strong><small>' + esc(String(r[2]).slice(0, 200)) + '</small></span><time></time><button class="btn btn-sm" type="button" data-test="' + esc(r[6]) + '">Test again</button></div>' : '<a class="attn-row" href="' + esc(r[3]) + '"><span class="sev-dot ' + r[0] + '" aria-hidden="true"></span><span><strong>' + esc(r[1]) + '</strong><small>' + esc(String(r[2]).slice(0, 200)) + '</small></span><time>' + esc(r[5]) + '</time><span class="btn btn-sm" aria-hidden="true">' + r[4] + '</span></a>').join('') + (rows.length > show.length ? '<button class="btn btn-sm" type="button" id="attnMore">Show all ' + rows.length + '</button>' : '')
+      : (a.source_counts?.enabled ?? SOURCES) ? '<p class="attn-clear">No pending items in this queue.</p>' : '<p class="attn-clear">Volk can\'t see anything yet. Connect a data source.</p>';
+    if (active) {
+      const match = more ? document.getElementById('attnMore') :
+        Array.from(list.querySelectorAll('a,button')).find(el => heldTest ? el.dataset.test === heldTest : held && el.getAttribute('href') === held);
+      (match || (more && list.querySelectorAll('.attn-row')[LIMIT]?.closest('a')) ||
+        document.getElementById('attnTitle')).focus({ preventScroll: true });
+    }
+    const crit = a.items.filter(x => x.kind === 'undecided_findings' && x.severity === 'critical').length, fc = document.getElementById('figCritical'), ff = document.getElementById('figFailing');
+    fc.textContent = crit ? crit + ' critical' : ''; fc.className = crit ? 'bad' : '';
+    if (a.source_counts && a.source_counts.enabled === SOURCES && SOURCES) {
+      const c = a.source_counts;
+      document.getElementById('srcPassed')?.replaceChildren(String(c.passed));
+      document.getElementById('srcUntested')?.replaceChildren(String(c.untested));
+      ff.className = c.failed ? 'bad' : '';
+      ff.textContent = c.failed ? c.failed + ' failed' : c.untested ? c.untested + ' not tested' : '';
+    }
+    const n = document.getElementById('srcFailing'), ul = document.getElementById('srcList');
+    if (n && a.source_counts?.enabled === SOURCES) { n.textContent = a.unhealthy_connectors.length; n.className = a.unhealthy_connectors.length ? 'text-danger' : ''; ul.hidden = !a.unhealthy_connectors.length; ul.innerHTML = a.unhealthy_connectors.map(c => '<li>' + esc(c.name) + '</li>').join(''); }
+  }
+  list.addEventListener('click', async (e) => {
+    if (e.target.id === 'attnMore') { all = true; load(); return; }
+    const b = e.target.closest('[data-test]'); if (!b) return;
+    if (testing) return;
+    testing = true;
+    ++generation;
+    b.disabled = true; b.textContent = 'Testing…';
+    try { const r = await V.api('/api/connectors/' + b.dataset.test + '/test', 'POST', {}); V.toast(r.ok ? 'The source answers again.' : 'The test failed again.', r.ok ? 'ok' : 'err'); } catch (ex) { V.toast(ex.message, 'err'); }
+    testing = false;
+    b.disabled = false; b.textContent = 'Test again';
+    load();
+  });
+  document.addEventListener('volk:reconnected', load); load();
+  setInterval(() => { if (!document.hidden) load(); }, 20000);
+})();
+</script>
+{% endblock %}

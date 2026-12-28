@@ -1,0 +1,13 @@
+{
+  "id": "HB-003",
+  "name": "Web shell to second-stage download",
+  "kind": "hunt",
+  "scenario": "web_shell",
+  "title": "Hunt: web server spawning shell and downloading second stage",
+  "hypothesis": "An adversary has uploaded a web shell on an internet-facing Linux web server and is using the web worker process to execute shell commands and download tooling.",
+  "disproving_condition": "The hypothesis is disproved if every shell spawned by the web worker maps to an approved deployment job with signed artifacts and no outbound callback.",
+  "asset_scope": "Internet-facing web servers (WEB-PROD-*)",
+  "expected_techniques": ["T1505.003", "T1059.004", "T1105"],
+  "expected_outcome": "escalated",
+  "expected_customer_notice_terms": ["WEB-PROD-03", "Incident Response"]
+}

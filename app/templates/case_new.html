@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, hypothesis_example, choice, source_state %}
+{% set is_hunt = kind == 'hunt' %}
+{% block title %}{{ 'New hunt' if is_hunt else 'New incident' }}{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>{{ 'New hunt' if is_hunt else 'New incident' }}</h1>
+    <p class="lede">{{ 'Start from a hypothesis that is specific, testable, falsifiable and time-bound.' if is_hunt else 'Record the alert, its severity and the known affected assets.' }}</p>
+  </div>
+  <div class="head-actions"><a class="btn" href="{{ '/hunts' if is_hunt else '/incidents' }}">{{ icon("arrow-left") }} Back</a></div>
+</section>
+
+<div class="form-layout">
+  <form id="caseForm" class="card form-card" data-kind="{{ kind }}" autocomplete="off">
+    <div class="form-section">
+      <h2>{{ '1 · Hunt trigger' if is_hunt else '1 · Alert & context' }}</h2>
+      <div class="field-grid">
+        <label class="field span-2"><span>Title <em>*</em></span>
+          <input name="title" required maxlength="180" placeholder="{{ 'e.g. Office-spawned encoded PowerShell beaconing to a newly registered domain' if is_hunt else 'e.g. Suspicious LSASS access on WS-021' }}">
+        </label>
+        {% if is_hunt %}
+        <label class="field"><span>Hunt type</span>
+          <select name="hunt_type">
+            {% for key, t in HUNT_TYPES.items() %}<option value="{{ key }}" {% if key == 'hypothesis_driven' %}selected{% endif %}>{{ t.label }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="field"><span>Trigger source</span>
+          <select name="trigger_source">
+            {% for t in TRIGGER_SOURCES %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+          </select>
+        </label>
+        {% else %}
+        <label class="field"><span>Initial severity <em>*</em></span>
+          <select name="severity">
+            {% for key in ['critical','high','medium','low'] %}<option value="{{ key }}" {% if key == 'high' %}selected{% endif %}>{{ SEVERITIES[key] }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="field"><span>Alert source</span>
+          <input name="alert_source" placeholder="e.g. endpoint alert, sign-in alert, report from a colleague">
+        </label>
+        <label class="field span-2"><span>Description</span>
+          <textarea name="description" rows="3" placeholder="What was observed, by whom, and what is known so far?"></textarea><small>Required unless you name the alert source.</small>
+        </label>
+        <label class="field"><span>Affected assets</span>
+          <textarea name="affected_assets" rows="2" data-names placeholder="WS-021, SRV-BACKUP-01"></textarea><small>One per line, or separated by commas or semicolons.<span class="names-count" aria-live="polite"></span></small>
+        </label>
+        <label class="field"><span>Affected identities</span>
+          <textarea name="affected_identities" rows="2" data-names placeholder="r.osei, a.lind"></textarea><small>One per line, or separated by commas or semicolons.<span class="names-count" aria-live="polite"></span></small>
+        </label>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if is_hunt %}
+    <div class="form-section">
+      <h2>2 · Hypothesis standard</h2>
+      <p class="muted small">Format: “[Adversary or technique] is performing [behaviour] on [asset group], observable in [data source]. The hypothesis is disproved if [evidence].”</p>
+      <div class="field-grid">
+        <label class="field span-2"><span>Hypothesis <em>*</em></span>
+          <textarea name="hypothesis" rows="4" required placeholder="An adversary is using ... on ... observable in endpoint process telemetry."></textarea><small>Defines the adversary behaviour, the ATT&amp;CK technique and the assets in scope. Names the log source that records the behaviour.</small>
+        </label>
+        <label class="field span-2"><span>Disproved if… <em>*</em></span>
+          <textarea name="disproving_condition" rows="3" required placeholder="The hypothesis is disproved if every ... has a documented ... and no ..."></textarea><small>States the evidence that would disprove the hypothesis.</small>
+        </label>
+        <label class="field"><span>Asset scope <em>*</em></span>
+          <input name="asset_scope" required placeholder="e.g. All workstations (WS-*)"><small>The systems or accounts included in the hunt.</small>
+        </label>
+        <label class="field"><span>Time range (UTC)</span>
+          <select name="time_range">
+            <option value="24h">Last 24 hours</option>
+            <option value="7d" selected>Last 7 days</option>
+            <option value="14d">Last 14 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="90d">Last 90 days</option>
+          </select>
+        </label>
+        <label class="field"><span>MITRE ATT&amp;CK techniques</span>
+          <input name="technique_ids" placeholder="e.g. T1059.001 T1204.002 (optional, space or comma separated)">
+        </label>
+        <label class="field"><span>Escalation contact</span>
+          <input name="escalation_contact" placeholder="Optional, e.g. Incident Response on-call">
+        </label>
+        <label class="field span-2"><span>Scope notes / assumptions</span>
+          <textarea name="scope_notes" rows="2" placeholder="Optional: exclusions, maintenance windows, known benign automation, retention limits."></textarea>
+        </label>
+      </div>
+    </div>
+    {% else %}
+    <div class="form-section">
+      <h2>2 · Scope &amp; data</h2>
+      <div class="field-grid">
+        <label class="field"><span>Time range (UTC)</span>
+          <select name="time_range">
+            <option value="24h">Last 24 hours</option>
+            <option value="7d" selected>Last 7 days</option>
+            <option value="14d">Last 14 days</option>
+            <option value="30d">Last 30 days</option>
+          </select>
+        </label>
+        <label class="field"><span>MITRE ATT&amp;CK techniques</span>
+          <input name="technique_ids" placeholder="Optional, e.g. T1003.001 T1218.011">
+        </label>
+        <label class="field span-2"><span>Scope notes / assumptions</span>
+          <textarea name="scope_notes" rows="2" placeholder="Business context, maintenance windows, OT/regulated systems, known benign automation."></textarea>
+        </label>
+      </div>
+    </div>
+    {% endif %}
+
+    <details class="form-section more-section">
+      <summary><h2>3 · Priority, owner and data source</h2><span class="muted small">Defaults are set.</span>{{ icon("chevron-down") }}</summary>
+      <div class="priority-form-grid">
+        {% for key, f in PRIORITY_FACTORS.items() %}
+        {% set levels = [] %}{% for score, text in f.levels.items() %}{% set _ = levels.append((score, score ~ ', ' ~ text, '')) %}{% endfor %}{{ choice('priority_' ~ key, f.label, levels, 2) }}
+        {% endfor %}
+      </div>
+      <div class="priority-preview"><span>Priority score</span><strong id="priorityPreview">8 / 12</strong><span class="muted small" id="priorityBand">Current quarter</span></div>
+      <div class="field-grid">
+        <label class="field"><span>Owner</span>
+          <input name="owner" placeholder="Name or callsign" value="{{ signed_in_as }}">
+        </label>
+        <label class="field"><span>Data source</span>
+          <select name="connector_id">
+            <option value="">Use workspace default</option>
+            {% for c in connectors %}<option value="{{ c.id }}">{{ c.name }}{{ source_state(c) }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <p class="fineprint">You decide the outcome, any escalation and detection content.</p>
+    </details>
+
+    <div class="form-actions">
+      <a class="btn" href="{{ '/hunts' if is_hunt else '/incidents' }}">Cancel</a>
+      <button type="submit" class="btn btn-primary" id="caseSubmit">{{ 'Create hunt' if is_hunt else 'Create incident' }}</button>
+    </div>
+    <div id="formError" class="alert alert-danger" hidden></div>
+  </form>
+
+  <aside class="form-aside">
+    <div class="card aside-card">
+      <h2 class="side-title">What happens next</h2>
+      <ol class="side-steps">
+        <li><strong>Record created at Stage 1.</strong><span>Priority score and gate checks are set.</span></li>
+        <li><strong>Start an AI run.</strong><span>Volk plans and runs the queries, enriches indicators and proposes findings.</span></li>
+        <li><strong>You decide.</strong><span>Review the evidence, record the outcome, escalate if needed.</span></li>
+        <li><strong>Operationalise.</strong><span>Take over detection drafts and visibility gaps.</span></li>
+      </ol>
+    </div>
+    {% if is_hunt %}
+    <div class="card aside-card aside-quiet">
+      <h2 class="side-title">Example hypothesis</h2>
+      {{ hypothesis_example() }}
+    </div>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const form = document.getElementById('caseForm');
+  const kind = form.dataset.kind;
+  const factors = ['asset_impact', 'threat_relevance', 'data_availability', 'detection_gap'];
+  const preview = document.getElementById('priorityPreview');
+  const band = document.getElementById('priorityBand');
+  function updatePriority() {
+    let total = 0;
+    factors.forEach(f => { const el = form.querySelector(`[name="priority_${f}"]:checked`); if (el) total += parseInt(el.value, 10) || 0; });
+    preview.textContent = total + ' / 12';
+    band.textContent = total >= 10 ? 'Schedule next (10–12)' : total >= 7 ? 'Current quarter (7–9)' : 'Backlog / development (below 7)';
+  }
+  // Assets links here with the name filled in.
+  const scope = new URLSearchParams(location.search).get('asset_scope');
+  if (scope && form.asset_scope) form.asset_scope.value = scope.slice(0, 400);
+  form.addEventListener('change', updatePriority);
+  updatePriority();
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = document.getElementById('formError');
+    err.hidden = true;
+    if (kind === 'incident' && !form.description.value.trim() && !form.alert_source.value.trim()) { Volk.fieldError(form.description, 'Describe the incident or name the alert source.'); form.description.focus(); return; }
+    const fd = new FormData(form);
+    const payload = { kind };
+    const priority = {};
+    factors.forEach(f => { priority[f] = parseInt(fd.get('priority_' + f), 10) || 2; });
+    payload.priority_factors = priority;
+    for (const [k, v] of fd.entries()) {
+      if (k.startsWith('priority_')) continue;
+      payload[k] = v;
+    }
+    if (payload.connector_id === '') delete payload.connector_id;
+    const btn = document.getElementById('caseSubmit');
+    btn.disabled = true; btn.textContent = 'Creating…';
+    try {
+      const res = await Volk.api('/api/cases', 'POST', payload);
+      window.location.href = res.redirect;
+    } catch (ex) {
+      err.textContent = ex.message; err.hidden = false; err.scrollIntoView({block: 'center'});
+      btn.disabled = false; btn.textContent = kind === 'hunt' ? 'Create hunt' : 'Create incident';
+    }
+  });
+})();
+</script>
+{% endblock %}

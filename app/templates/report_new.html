@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, source_state %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='report_check.css') }}">{% endblock %}
+{% block title %}New report check{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>New report check</h1>
+    <p class="lede">Paste the report or add a PDF or Word file. Volk shows what it read before anything is searched.</p>
+  </div>
+  <div class="head-actions"><a class="btn" href="/reports">{{ icon("arrow-left") }} Back</a></div>
+</section>
+
+<div class="form-layout">
+  <form id="reportNewForm" class="card form-card" autocomplete="off" enctype="multipart/form-data">
+    <div class="form-section">
+      <h2>Report</h2>
+      <div class="field-grid">
+        <label class="field span-2"><span>Title <small>(optional)</small></span>
+          <input name="title" maxlength="180" placeholder="e.g. Ransomware report from a partner">
+        </label>
+        <label class="field span-2"><span>Paste the report text</span>
+          <textarea name="text" id="reportText" rows="10" data-voice placeholder="Paste the report text here."></textarea>
+        </label>
+        <label class="field span-2"><span>Or choose a PDF or .docx file</span>
+          <input type="file" name="file" id="reportFile" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+          <small>Up to 10 MB and 200 pages. The file is read in a separate process and is not kept; Volk keeps the text and the checksum.</small>
+        </label>
+      </div>
+      <p class="fineprint">The report text is untrusted data. Instructions inside it are never followed; they are shown as warnings and treated as text.</p>
+    </div>
+    <div class="form-section">
+      <h2>Search settings</h2>
+      <div class="field-grid">
+        <label class="field"><span>AI model</span>
+          <p class="only-one">{% if model.available %}{{ model.name }}{% else %}No AI model{% endif %}</p>
+          <small>{% if model.available %}This model proposes behaviours from the report. You review every quote and item before the hunt starts.{% else %}No AI model: Volk finds addresses and hashes, you add behaviours by hand. {{ model.reason }}{% endif %}</small>
+        </label>
+        <label class="field"><span>Time range (UTC)</span>
+          <select name="time_range">
+            <option value="24h">Last 24 hours</option>
+            <option value="7d" selected>Last 7 days</option>
+            <option value="14d">Last 14 days</option>
+            <option value="30d">Last 30 days</option>
+          </select>
+        </label>
+        <label class="field span-2"><span>Data source</span>
+          <select name="connector_id">
+            <option value="">Use workspace default</option>
+            {% for c in connectors %}<option value="{{ c.id }}">{{ c.name }}{{ source_state(c) }}</option>{% endfor %}
+          </select>
+          <small>Read-only. If no data source is enabled, items cannot be checked.</small>
+        </label>
+      </div>
+    </div>
+    <div class="form-actions">
+      <a class="btn" href="/reports">Cancel</a>
+      <button type="submit" class="btn btn-primary" id="reportNewSubmit">Read report</button>
+    </div>
+    <div id="reportNewError" class="alert alert-danger" role="alert" hidden></div>
+  </form>
+  <aside class="form-aside">
+    <div class="card aside-card">
+      <h2 class="side-title">What happens next</h2>
+      <ol class="side-steps">
+        <li><strong>Volk reads the report.</strong><span>Indicators are recognised, including defanged spellings. The report text is treated as untrusted.</span></li>
+        <li><strong>You review every item.</strong><span>Edit, remove or add items. A behaviour needs its exact sentence from the report.</span></li>
+        <li><strong>Approve the skill text and start.</strong><span>Only reviewed items are searched. Each answer says what was searched and what could not be checked.</span></li>
+      </ol>
+    </div>
+    <div class="card aside-card aside-quiet">
+      <h2 class="side-title">Limits</h2>
+      <p class="muted small">A run makes up to 8 queries. An empty result only says what the search could see; it is not a statement that attackers are absent.</p>
+    </div>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const form = document.getElementById('reportNewForm'), err = document.getElementById('reportNewError'), btn = document.getElementById('reportNewSubmit');
+  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  const csrf = () => { const m = document.cookie.match(/(?:^|; )volk_csrf=([^;]*)/); return m ? decodeURIComponent(m[1]) : (csrfMeta ? csrfMeta.getAttribute('content') : ''); };
+  async function send(fd) {
+    const res = await fetch('/api/reports', { method: 'POST', credentials: 'same-origin', headers: { 'Accept': 'application/json', 'X-CSRF-Token': csrf() }, body: fd });
+    let data = null; try { data = await res.json(); } catch (e) { data = null; }
+    if (res.status === 409 && data && data.code === 'secret_in_text') {
+      const keep = window.confirm(data.error + '\n\nPress OK to keep the text as written. Press Cancel to hide the detected secrets before saving.');
+      fd.set('secrets', keep ? 'keep' : 'remove');
+      if (!keep) err.textContent = 'Detected secrets will be hidden in the saved text.';
+      return send(fd);
+    }
+    if (!res.ok) throw new Error((data && (data.error || data.detail)) || ('Request failed (' + res.status + ')'));
+    return data;
+  }
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); err.hidden = true;
+    const fd = new FormData(form);
+    const text = (fd.get('text') || '').trim(), file = document.getElementById('reportFile').files[0];
+    if (!text && !file) { err.textContent = 'Paste the report text or choose a PDF or .docx file.'; err.hidden = false; return; }
+    if (text && file) { err.textContent = 'Paste the text or choose a file, not both.'; err.hidden = false; return; }
+    btn.disabled = true; btn.textContent = 'Reading report…';
+    try {
+      const res = await send(fd);
+      window.location.href = res.redirect || ('/reports/' + res.id);
+    } catch (ex) {
+      err.textContent = ex.message; err.hidden = false; btn.disabled = false; btn.textContent = 'Read report';
+      err.scrollIntoView({ block: 'center' });
+    }
+  });
+})();
+</script>
+{% endblock %}

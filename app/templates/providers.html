@@ -1,0 +1,268 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon, choice %}
+{% set HOSTS = {'anthropic': 'https://api.anthropic.com', 'openai': 'https://api.openai.com/v1', 'ollama': 'http://127.0.0.1:11434'} %}
+{% block title %}Models{% endblock %}
+{% block content %}
+{% set failed = providers|selectattr('health', 'equalto', 'error')|list %}
+{# One model is used without being the default. With several, a person has to choose. #}
+{% set main = providers|selectattr('is_default')|first or (providers[0] if providers|length == 1 else none) %}
+{% set WORDS = {'healthy': 'Working', 'error': 'Last call failed'} %}
+<section class="page-head">
+  <div>
+    <h1>Models</h1>
+    <p class="lede">{% if not providers %}Models for hunts and investigations.{% elif not main %}No default model is set, so AI runs only start when a person picks a model.{% elif failed %}{{ failed|length }} of {{ providers|length }} failed on the last call.{% else %}AI runs use {{ main.name }} unless a run chooses another model.{% endif %}</p>
+  </div>
+  {% if may.models and providers %}<div class="head-actions"><button class="btn btn-primary add-provider" type="button">{{ icon("plus") }} Add model</button></div>{% endif %}
+</section>
+
+<div class="callout">AI providers receive log data with real host names, user names and IP addresses. Volk hides the passwords and keys it recognizes, but it cannot recognize all of them. Use a provider your organization has approved, or a local model.</div>
+
+{% if not providers %}
+<div class="card empty"><span class="empty-mark">{{ icon("cpu") }}</span><h2>No AI model connected</h2><p class="muted">Connect a cloud or local model, or a subscription sign-in you already use.</p>{% if may.models %}<button class="btn btn-primary add-provider" type="button">Add a model</button>{% endif %}</div>
+{% endif %}
+{% if providers and not main %}<div class="fix"><p><strong>Choose a default model.</strong> Volk does not pick one for you, because it decides where log data goes.{% if may.models %} Use "Make default" on a card.{% else %} An admin can do this.{% endif %}</p></div>{% endif %}
+<div class="card-grid">
+  {% for p in providers %}
+  {# A gateway on its own address may work without a key. #}
+  {% set needs_key = not p.has_api_key and (p.kind == 'anthropic' or (p.kind == 'openai' and 'api.openai.com' in (p.base_url or HOSTS.openai))) %}
+  {% set at = [p.last_ok_at, p.last_error_at]|max %}
+  <article class="card provider-card" aria-labelledby="prov{{ p.id }}">
+    <div class="card-head">
+      <div><h2 id="prov{{ p.id }}">{{ p.name }}</h2><div class="eyebrow">{{ PROVIDER_KINDS.get(p.kind, {}).get('label', p.kind) }}</div></div>
+      <div class="badges"><span class="status-pill {{ 'connected' if p.health == 'healthy' else ('error' if p.health == 'error' else 'unverified') }}">{{ WORDS.get(p.health, 'Not tested') }}</span></div>
+    </div>
+    <p class="card-state">{% if main and p.id == main.id %}<strong>Default for AI runs.</strong> {% elif p.failover_enabled %}Steps in when another model fails. {% endif %}
+      {% if p.health == 'healthy' %}Last answer {{ p.last_ok_at[:16].replace('T', ' ') }} UTC{% if p.last_latency_ms is not none %}, {{ '%.1f'|format(p.last_latency_ms / 1000) }} s{% endif %}.
+      {% elif p.health == 'error' %}Failed {{ p.last_error_at[:16].replace('T', ' ') }} UTC.{% if p.last_ok_at %} Last answer {{ p.last_ok_at[:16].replace('T', ' ') }} UTC.{% endif %}
+      {% else %}Not tested yet.{% endif %}
+      {% if at and p.updated_at > at %} Changed since then.{% endif %}</p>
+    {% if needs_key %}<div class="fix"><p>The API key is missing, so this model cannot answer.</p>{% if may.models %}<button class="btn btn-sm edit-provider" data-id="{{ p.id }}" data-focus="api_key" type="button">Add key</button>{% endif %}</div>
+    {% elif p.health == 'error' %}<div class="fix"><p>{{ p.last_error }}</p>{% if may.models %}<button class="btn btn-sm edit-provider" data-id="{{ p.id }}" type="button">Check settings</button>{% endif %}</div>{% endif %}
+    {% if p.steps_in_outside %}<div class="fix fix-warn" data-outside><p>If this model fails, {{ p.steps_in_outside|join(' or ') }} receives the data of the case, outside your network.{% if not may.models %} An admin can change this.{% endif %}</p>{% if may.models %}<button class="btn btn-sm edit-provider" data-id="{{ p.id }}" data-focus="failover_enabled" type="button">Check settings</button>{% endif %}</div>{% endif %}
+    <div class="kv-list">
+      <div><span>Model</span><code>{{ p.model or 'Not set' }}</code></div>
+      {% set kind_meta = PROVIDER_KINDS.get(p.kind, {}) %}
+      {% if kind_meta.get('destination') %}<div><span>{{ kind_meta.get('destination_label', 'Uses') }}</span><code>{{ kind_meta.destination }}{% if p.base_url %} at {{ p.base_url }}{% endif %}</code></div>
+      {% elif p.base_url or HOSTS.get(p.kind) %}<div><span>Sends data to</span><code>{{ p.base_url or HOSTS[p.kind] }}</code></div>{% endif %}
+      {% if p.has_api_key %}<div><span>API key</span><code>{{ p.api_key_masked }}</code></div>{% endif %}
+      <div><span>Last 30 days</span><span data-used="{{ p.name }}">Loading…</span></div>
+    </div>
+    {% if may.models %}
+    <div class="card-actions">
+      <button class="btn btn-sm{{ ' btn-primary' if main and p.health != 'healthy' and not needs_key }} test-provider" data-id="{{ p.id }}" type="button">{{ 'Test' if p.health == 'untested' else 'Test again' }}</button>
+      {% if not main or p.id != main.id %}<button class="btn btn-sm{{ ' btn-primary' if not main }} default-provider" data-id="{{ p.id }}" type="button">Make default</button>{% endif %}
+      <button class="btn btn-sm edit-provider" data-id="{{ p.id }}" type="button">Edit</button>
+      <button class="btn btn-sm btn-ghost-danger delete-provider" data-id="{{ p.id }}" data-name="{{ p.name }}" type="button">Delete</button>
+    </div>
+    {% endif %}
+  </article>
+  {% endfor %}
+</div>
+
+<dialog id="providerDialog" class="modal drawer">
+  <div class="modal-head"><h2 id="providerDialogTitle">Add model</h2><button type="button" class="icon-btn" data-close-dialog aria-label="Close">{{ icon("close") }}</button></div>
+  <div class="modal-body">
+    <form id="providerForm" class="stack">
+      <input type="hidden" name="id">
+      {% set kind_options = [] %}{% for key, meta in PROVIDER_KINDS.items() %}{% set _ = kind_options.append((key, meta.label, '')) %}{% endfor %}{{ choice('kind', 'Provider', kind_options, id='providerKind', required=True) }}
+      {# Nothing is preselected. The fields appear for the type that was chosen. #}
+      <div class="stack" data-rest hidden>
+      <div class="field-grid">
+        <label class="field"><span>Display name</span><input name="name" required placeholder="e.g. Model on our server" maxlength="80"></label>
+        <label class="field"><span>Model</span><input name="model" list="pluginModelList" placeholder="Name of the model"></label>
+        <label class="field span-2" id="cliPathField" hidden><span>Program path <small>(optional)</small></span><input name="cli_path" placeholder="Leave blank to use the command on PATH"><small id="cliPathHint"></small></label>
+        <label class="field" id="baseUrlField"><span id="baseUrlLabel">Base URL <small>(optional)</small></span><input name="base_url" placeholder="Leave blank for the maker's public address"><small id="baseUrlHint"></small></label>
+        <label class="field span-2" id="apiKeyField"><span>API key <small id="apiKeyHint">(stored encrypted; leave blank when editing to keep existing key)</small></span><input name="api_key" type="password" autocomplete="new-password" placeholder="Paste API key — never shown again"></label>
+        <label class="field"><span>Timeout (seconds)</span><input name="timeout_seconds" type="number" min="10" max="600" value="300"></label>
+        <label class="field" id="temperatureField"><span>Temperature <small id="tempHint"></small></span><input name="temperature" type="number" min="0" max="1" step="0.05" value="0.1"></label>
+        <datalist id="pluginModelList"></datalist>
+      </div>
+      <p class="fineprint" id="pluginStatus" role="status" hidden></p>
+      <label class="check-line"><input type="checkbox" name="is_default"> <span>Use as default for new runs</span></label>
+      <label class="check-line"><input type="checkbox" name="failover_enabled" aria-describedby="fallbackHelp"> <span>Allow a fallback between this model and others</span></label>
+      <div class="fineprint" id="fallbackHelp" aria-live="polite"></div>
+      <p class="fineprint" id="providerKindHelp"></p>
+      </div>
+      <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save</button></div>
+      <div class="alert alert-danger" id="providerError" hidden></div>
+    </form>
+  </div>
+</dialog>
+{% endblock %}
+{% block scripts %}
+<script id="providersData" type="application/json">{{ providers|tojson }}</script>
+<script id="providerKinds" type="application/json">{{ PROVIDER_KINDS|tojson }}</script>
+<script>
+(function () {
+  const data = JSON.parse(document.getElementById('providersData').textContent || '[]');
+  const kinds = JSON.parse(document.getElementById('providerKinds').textContent || '{}');
+  const byId = Object.fromEntries(data.map(p => [String(p.id), p]));
+  const dlg = document.getElementById('providerDialog');
+  const form = document.getElementById('providerForm');
+  const errEl = document.getElementById('providerError');
+  const kindSel = Volk.choice('providerKind');
+  const helpEl = document.getElementById('providerKindHelp');
+  const keyHint = document.getElementById('apiKeyHint');
+  const pluginStatus = document.getElementById('pluginStatus');
+  const pluginModelList = document.getElementById('pluginModelList');
+  const apiKeyField = document.getElementById('apiKeyField');
+  const baseUrlField = document.getElementById('baseUrlField');
+  const baseUrlLabel = document.getElementById('baseUrlLabel');
+  const temperatureField = document.getElementById('temperatureField');
+  const cliPathField = document.getElementById('cliPathField');
+  let pluginSeq = 0;
+  // Says who would get the data, and where it goes, before anybody saves the switch.
+  const HOSTS = {{ HOSTS|tojson }}, fallback = form.elements.failover_enabled, fallbackHelp = document.getElementById('fallbackHelp');
+  function destination(p) {
+    if (p.base_url) return p.base_url;
+    if (HOSTS[p.kind]) return HOSTS[p.kind];
+    if ((kinds[p.kind] || {}).destination) return kinds[p.kind].destination;
+    return 'address not known';
+  }
+  function syncFallback() {
+    const others = data.filter(p => p.failover_enabled && String(p.id) !== form.elements.id.value), esc = Volk.esc;
+    const list = others.map(p => '<li><strong>' + esc(p.name) + '</strong>, ' + esc(destination(p)) + '</li>').join('');
+    fallbackHelp.innerHTML = !fallback.checked ? 'Off: if this model fails, the AI run stops or leaves out that step and says so. No other model receives the data.'
+      : !others.length ? 'No other model allows a fallback yet, so nothing takes over until you switch it on for a second one.'
+      : 'If this model fails, one of these takes over and receives the data of the case:<ul>' + list + '</ul>If one of them fails, this model can take over and receive its data.';
+  }
+  fallback.addEventListener('change', syncFallback);
+  function isPlugin(kind) { return !!(kinds[kind] || {}).plugin; }
+  function refreshPluginStatus() {
+    const kind = kindSel.value;
+    if (!isPlugin(kind)) {
+      pluginSeq++;
+      pluginStatus.hidden = true; pluginStatus.textContent = '';
+      pluginModelList.replaceChildren();
+      return;
+    }
+    const seq = ++pluginSeq;
+    pluginStatus.hidden = false;
+    pluginStatus.textContent = 'Checking this computer…';
+    pluginModelList.replaceChildren();
+    const id = form.elements.id.value;
+    const params = new URLSearchParams({ kind });
+    if (id) params.set('provider_id', id);
+    Volk.api('/api/providers/plugins?' + params.toString()).then(result => {
+      if (seq !== pluginSeq) return;
+      const state = (result.plugins || {})[kind] || {};
+      const models = Array.isArray(state.models) ? state.models : [];
+      pluginModelList.replaceChildren(...models.map(value => {
+        const option = document.createElement('option');
+        option.value = value;
+        return option;
+      }));
+      let text = state.message || (state.ready ? 'Ready.' : 'Not ready.');
+      if (models.length) text += ' Models: ' + models.slice(0, 12).join(', ') + (models.length > 12 ? ', and ' + (models.length - 12) + ' more' : '') + '.';
+      pluginStatus.textContent = text;
+    }).catch(() => {
+      if (seq !== pluginSeq) return;
+      pluginStatus.textContent = 'Could not check local sign-in. You can still save the model and test it.';
+    });
+  }
+  function syncKind() {
+    form.querySelector('[data-rest]').hidden = !kindSel.value;
+    const k = kinds[kindSel.value] || {};
+    const plugin = !!k.plugin;
+    helpEl.textContent = k.help || (k.needs_key ? 'This provider requires an API key. It is encrypted with the workspace key before storage.' : 'No API key is required for this provider kind.');
+    document.getElementById('baseUrlHint').textContent = kindSel.value === 'openai' ? 'Without an address, data goes to api.openai.com. Enter the address of your own gateway here.' : (kindSel.value === 'opencode' ? 'Leave blank for the local OpenCode service, or enter an OpenCode server URL.' : '');
+    document.getElementById('tempHint').textContent = kindSel.value === 'anthropic' ? '(not used by Claude)' : (plugin ? '(not used by this provider)' : '');
+    apiKeyField.hidden = plugin;
+    temperatureField.hidden = plugin;
+    cliPathField.hidden = !plugin;
+    baseUrlField.hidden = plugin && kindSel.value !== 'opencode';
+    if (kindSel.value === 'opencode') {
+      baseUrlLabel.textContent = 'OpenCode server URL (optional)';
+      form.elements.base_url.placeholder = 'Leave blank for the local OpenCode service';
+    } else {
+      baseUrlLabel.innerHTML = 'Base URL <small>(optional)</small>';
+      form.elements.base_url.placeholder = "Leave blank for the maker's public address";
+    }
+    form.elements.model.placeholder = kindSel.value === 'claude_code' ? 'sonnet, opus or haiku'
+      : (kindSel.value === 'opencode' ? 'provider/model from opencode models' : 'Name of the model');
+    document.getElementById('cliPathHint').textContent = kindSel.value === 'claude_code'
+      ? 'Command name or path for the selected provider. Leave blank to use its default command on PATH.'
+      : (kindSel.value === 'opencode' ? 'Command name or path for OpenCode. Leave blank to use opencode on PATH.' : '');
+    keyHint.textContent = '(stored encrypted; leave blank when editing to keep existing key)';
+    refreshPluginStatus();
+  }
+  const modelEl = form.querySelector('[name="model"]');
+  const defaults = Object.values(kinds).map(k => k.default_model);
+  kindSel.addEventListener('change', () => {
+    const k = kinds[kindSel.value] || {};
+    // Subscription plug-ins use their own model names; other kinds follow the kind unless the user typed a name.
+    if (k.plugin) modelEl.value = k.default_model || '';
+    else if (!modelEl.value || defaults.includes(modelEl.value)) modelEl.value = k.default_model || '';
+    syncKind();
+  });
+  function keepKind(current) {
+    if (!current || kinds[current]) return;
+    const box = document.getElementById('providerKind').querySelector('div');
+    if (Array.from(box.querySelectorAll('input')).some(i => i.value === current)) return;
+    const lab = document.createElement('label');
+    lab.innerHTML = '<input type="radio" name="kind" value="' + Volk.esc(current) + '"><span>' + Volk.esc(current) + ' (kept)</span>';
+    box.appendChild(lab);
+  }
+  function openForm(p) {
+    form.reset(); errEl.hidden = true;
+    form.querySelector('[name="id"]').value = p ? p.id : '';
+    document.getElementById('providerDialogTitle').textContent = p ? 'Edit model' : 'Add model';
+    if (p) {
+      form.querySelector('[name="name"]').value = p.name || '';
+      keepKind(p.kind);
+      kindSel.value = p.kind;
+      form.querySelector('[name="model"]').value = p.model || '';
+      form.querySelector('[name="base_url"]').value = p.base_url || '';
+      form.querySelector('[name="cli_path"]').value = (p.config || {}).cli_path || '';
+      form.querySelector('[name="timeout_seconds"]').value = (p.config || {}).timeout_seconds || 300;
+      form.querySelector('[name="temperature"]').value = ((p.config || {}).temperature !== undefined ? p.config.temperature : 0.1);
+      form.querySelector('[name="is_default"]').checked = !!p.is_default;
+      fallback.checked = !!p.failover_enabled;
+    } else {
+      kindSel.value = '';
+      form.querySelector('[name="is_default"]').checked = !data.length;
+    }
+    syncKind(); syncFallback();
+    window.Volk.openDialog('providerDialog');
+  }
+  document.querySelectorAll('.add-provider').forEach(b => b.addEventListener('click', () => openForm(null)));
+  document.querySelectorAll('.edit-provider').forEach(b => b.addEventListener('click', () => { openForm(byId[b.dataset.id]); if (b.dataset.focus) form.elements[b.dataset.focus].focus(); }));
+  document.querySelectorAll('.test-provider').forEach(b => b.addEventListener('click', async () => {
+    const label = b.textContent; b.disabled = true; b.textContent = 'Testing…';
+    // The card shows the stored result, also the reason when the test failed.
+    try { const r = await Volk.api('/api/providers/' + b.dataset.id + '/test', 'POST', {}); Volk.toast(r.ok ? 'The model answered.' : 'The test failed. The reason is on the card.', r.ok ? 'ok' : 'err'); setTimeout(() => location.reload(), 600); }
+    catch (e) { Volk.toast(e.message, 'err'); b.disabled = false; b.textContent = label; }
+  }));
+  Volk.api('/api/usage?days=30').then(u => {
+    const by = Object.fromEntries(u.by_provider.map(x => [x.provider_name, x])), n = (x) => Number(x || 0).toLocaleString('en');
+    document.querySelectorAll('[data-used]').forEach(el => { const x = by[el.dataset.used]; el.innerHTML = x ? (x.total_tokens ? n(x.total_tokens) + ' tokens in ' : 'No token count from ') + n(x.calls) + (x.calls === 1 ? ' call' : ' calls') + ', <a href="/usage">see usage</a>' : 'Not used'; });
+  }).catch(() => document.querySelectorAll('[data-used]').forEach(el => { el.textContent = 'Could not load'; }));
+  document.querySelectorAll('.default-provider').forEach(b => b.addEventListener('click', async () => {
+    // The address has to be sent as well: without it the server falls back to the maker's public address.
+    try { await Volk.api('/api/providers/' + b.dataset.id, 'POST', { is_default: true, base_url: (byId[b.dataset.id] || {}).base_url || '' }); location.reload(); } catch (e) { Volk.toast(e.message, 'err'); }
+  }));
+  document.querySelectorAll('.delete-provider').forEach(b => b.addEventListener('click', async () => {
+    const k = kinds[(byId[b.dataset.id] || {}).kind] || {};
+    const detail = k.plugin ? '"' + b.dataset.name + '" will be removed.' : '"' + b.dataset.name + '" and its API key will be removed.';
+    if (!await Volk.confirm('Delete model?', detail, 'Delete', true)) return;
+    try { await Volk.api('/api/providers/' + b.dataset.id, 'DELETE'); location.reload(); } catch (e) { Volk.toast(e.message, 'err'); }
+  }));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); errEl.hidden = true;
+    const fd = new FormData(form); const id = fd.get('id');
+    const plugin = isPlugin(fd.get('kind'));
+    const config = { ...((byId[id] || {}).config || {}), timeout_seconds: parseInt(fd.get('timeout_seconds') || '300', 10), temperature: parseFloat(fd.get('temperature') || '0.1') };
+    if (plugin) config.cli_path = String(fd.get('cli_path') || '').trim();
+    const payload = {
+      name: fd.get('name') || '', kind: fd.get('kind'), model: fd.get('model') || '', base_url: fd.get('base_url') || '',
+      is_default: fd.get('is_default') === 'on', failover_enabled: fallback.checked, config
+    };
+    if (fd.get('api_key') && !plugin) payload.api_key = fd.get('api_key');
+    try {
+      if (id) await Volk.api('/api/providers/' + id, 'POST', payload); else await Volk.api('/api/providers', 'POST', payload);
+      Volk.closeDialog('providerDialog'); Volk.toast('Model saved.', 'ok'); setTimeout(() => location.reload(), 450);
+    } catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
+  });
+})();
+</script>
+{% endblock %}

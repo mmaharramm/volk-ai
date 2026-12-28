@@ -1,0 +1,154 @@
+{% from "_macros.html" import icon %}<!doctype html>
+<html lang="en" data-palette="volk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ app_name }}{% endblock %} · {{ app_name }}</title>
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  {% if accounts %}<meta name="volk-user" content="{{ signed_in_as }}">{% endif %}
+  <meta name="description" content="Volk — evidence-first, read-only threat hunting and incident response.">
+  <link rel="icon" href="{{ url_for('static', path='favicon.ico') }}" sizes="any">
+  <link rel="icon" href="{{ url_for('static', path='favicon.png') }}" type="image/png">
+  {% include "_theme_boot.html" %}  <link rel="preload" href="{{ url_for('static', path='fonts/geist-latin-wght-normal.woff2') }}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+  {% block head %}{% endblock %}
+</head>
+{% set nav_groups = [
+  ('', [
+    ('/', 'Overview', 'command', nav_counts.attention, 'Items that need attention', 'hot')]),
+  ('Operations', [
+    ('/hunts', 'Hunts', 'hunt', nav_counts.hunts, 'Open hunts', ''),
+    ('/incidents', 'Incidents', 'incident', nav_counts.incidents, 'Open incidents', ''),
+    ('/findings', 'Findings', 'finding', nav_counts.findings, 'Findings without a human decision', ''),
+    ('/tell', 'Tell something', 'alert', 0, '', '')]),
+  ('Investigate', [
+    ('/reports', 'Report check', 'finding', 0, '', ''),
+    ('/query', 'Query Lab', 'terminal', 0, '', ''),
+    ('/entities', 'Assets', 'entity', 0, '', ''),
+    ('/intel', 'Threat intelligence', 'globe', 0, '', '')]),
+  ('Knowledge', [
+    ('/detections', 'Detections', 'detection', nav_counts.detections, 'Detections in draft or review', ''),
+    ('/methodology', 'Methodology', 'book', 0, '', '')]),
+  ('AI & Tools', [
+    ('/providers', 'Models', 'cpu', 0, '', ''),
+    ('/agents', 'Agents', 'agent', 0, '', ''),
+    ('/skills', 'Skills', 'skill', 0, '', ''),
+    ('/tools', 'Tools', 'tool', 0, '', ''),
+    ('/mcp', 'MCP servers', 'blocks', 0, '', '')]),
+  ('Audit', [
+    ('/llm-records', 'AI recording', 'record', 0, '', ''),
+    ('/usage', 'Token usage', 'chart', 0, '', ''),
+    ('/audit', 'Audit log', 'audit', 0, '', '')]),
+  ('Administration', [
+    ('/connectors', 'Data sources', 'plug', 0, '', ''),
+    ('/notifications', 'Notifications', 'bell', 0, '', ''),
+    ('/settings', 'Settings', 'shield', 0, '', '')])
+] %}
+{# A page is in the menu once the server has it. #}
+{% set known = request.app.routes|map(attribute='path', default='')|reject('equalto', '' if may_configure else '/llm-records')|list %}
+{% set here = namespace(group='', page='') %}
+<body class="{% block body_class %}{% endblock %}">
+  <a class="skip-link" href="#main">Skip to content</a>
+  {% include "_icons.html" %}
+  <div class="layout">
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-inner">
+        <a class="brand rail-brand" href="/" aria-label="Volk home — Defensive AI Framework">
+          <span class="rail-logo" aria-hidden="true"></span>
+        </a>
+        <button type="button" class="icon-btn rail-close" id="closeNav" aria-label="Close navigation">{{ icon('close') }}</button>
+        <nav class="nav">
+          {% for group, links in nav_groups %}
+          <div class="nav-section"{% if group %} data-group="{{ group }}"{% endif %}>
+            {% if group %}<button class="nav-label" type="button" aria-expanded="true" aria-controls="nav-{{ loop.index }}">{{ group }}{{ icon('chevron-down') }}</button>{% endif %}
+            <div class="nav-links"{% if group %} id="nav-{{ loop.index }}"{% endif %}>
+            {% for href, label, ico, count, count_title, tone in links if href in known %}
+            {% set active = current_path == '/' if href == '/' else current_path.startswith(href) %}
+            {% if active %}{% set here.group = group %}{% set here.page = label %}{% endif %}
+            <a class="nav-link {{ 'active' if active }}" {% if active %}aria-current="page"{% endif %} href="{{ href }}">
+              <span class="nav-ico" aria-hidden="true">{{ icon(ico) }}</span><span>{{ label }}</span>
+              {% if count %}<span class="nav-count {{ tone }}"{% if count_title %} title="{{ count_title }}"{% endif %}>{{ count }}</span>{% endif %}
+            </a>
+            {% endfor %}
+            </div>
+          </div>
+          {% endfor %}
+        </nav>
+        <script>
+        // Before first paint: fold the groups this person closed. The group of the open page always stays open.
+        (function () {
+          let shut = [];
+          try { const kept = JSON.parse(localStorage.getItem('volk_nav_shut')); if (Array.isArray(kept)) shut = kept; } catch (e) { /* nothing stored */ }
+          document.querySelectorAll('.nav-section[data-group]').forEach(s => {
+            if (!shut.includes(s.dataset.group) || s.querySelector('.active')) return;
+            s.classList.add('shut'); s.querySelector('.nav-label').setAttribute('aria-expanded', 'false');
+          });
+        })();
+        </script>
+        <div class="sidebar-foot">
+          <div class="sidebar-meta">{{ workspace_name }}<br>Volk v{{ version }} · Open source</div>
+        </div>
+        {% if auth_required %}<form class="rail-account" method="post" action="/logout">{% if accounts %}<a href="/settings#account" title="My account">{{ signed_in_as }}</a>{% endif %}<button type="submit"{% if accounts %} aria-label="Sign out {{ signed_in_as }}"{% endif %}>Sign out</button></form>{% endif %}
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebarScrim"></div>
+
+    <div class="main-col">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">{{ icon('menu') }}</button>
+          <a class="brand" href="/" aria-label="Volk home">
+            <img src="{{ url_for('static', path='volk-mark.svg') }}" alt="" width="28" height="28">
+            <span class="brand-word">Volk</span>
+          </a>
+          {% if here.page %}<span class="locator">{% if here.group %}{{ here.group }}<i aria-hidden="true">/</i>{% endif %}<b>{{ here.page }}</b></span>{% endif %}
+        </div>
+        <div class="topbar-right">
+          <button class="search-btn" id="searchBtn" type="button" aria-label="Search cases, findings, evidence and pages">
+            {{ icon('search') }}<span class="lbl">Search</span><kbd>Ctrl K</kbd>
+          </button>
+          {# One place for the guard: what it means stands in the title and is read out. #}
+          <a class="mode-chip" href="/settings#guard" title="Response actions are disabled. The AI can recommend, never execute.">{{ icon('lock') }}<span>Read-only<span class="sr-only">. Response actions are disabled. The AI can recommend, never execute.</span></span></a>
+          {% include "_appearance.html" %}
+        </div>
+      </header>
+
+      <div class="conn-bar" id="connBar" role="alert" hidden><strong>Connection lost.</strong> <span id="connText"></span><button class="btn btn-sm" id="connRetry" type="button">Try now</button></div>
+
+      <main class="main" id="main" tabindex="-1">
+        {% set locked = (current_path == '/providers' and not may.models) or (current_path == '/connectors' and not may.sources) or (current_path == '/notifications' and not may.notifications) or (current_path == '/mcp' and not may_configure) %}
+        {% if locked %}<div class="callout callout-quiet">You can look at this page. Only an account with the role admin can change it, so some buttons are missing or refused.</div>{% endif %}
+        {% if ai_paused %}
+        <div class="notice notice-warn ai-paused" role="status">
+          {% if can_confirm_ai %}<div><strong>AI runs are paused until you confirm a change.</strong><p>Volk no longer replaces names before it sends evidence to the AI provider. The provider would now receive host names, user names, addresses and command lines. Passwords and keys that Volk recognizes stay hidden.</p><p class="field-error" id="confirmNamesError" hidden></p></div>
+          <button class="btn" type="button" id="confirmNames">Allow real names and resume AI runs</button>
+          {% else %}<div><strong>AI runs are paused.</strong><p>An admin has to confirm a change in the settings.</p></div>{% endif %}
+        </div>
+        {% endif %}
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="appModal" class="modal" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <h2 id="modalTitle">Details</h2>
+      <button type="button" class="icon-btn" id="modalClose" aria-label="Close dialog">{{ icon('close') }}</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </dialog>
+
+  <dialog id="palette" class="palette" aria-label="Search">
+    <div class="pal-field">{{ icon('search') }}<input id="palInput" type="text" role="combobox" aria-expanded="true" aria-controls="palList" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Search cases, findings, hosts, IPs or pages" aria-label="Search"></div>
+    <div class="pal-list" id="palList" role="listbox" aria-label="Results"></div>
+    <div class="pal-foot"><kbd aria-label="Up">{{ icon('arrow-up') }}</kbd> <kbd aria-label="Down">{{ icon('arrow-down') }}</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close</div>
+  </dialog>
+
+  <script src="{{ url_for('static', path='appearance.js') }}"></script>
+  <script src="{{ url_for('static', path='app.js') }}"></script>
+  <script src="{{ url_for('static', path='voice.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

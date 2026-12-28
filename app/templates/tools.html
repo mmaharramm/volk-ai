@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Tools{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Tools</h1>
+    <p class="lede" id="lede">What the AI may use.</p>
+  </div>
+</section>
+<div class="callout callout-quiet">Used by: planner only. The other <a href="/agents">agents</a> get no tools.{% if not may_configure %} Only an account with the role admin can change what is allowed.{% endif %}</div>
+<div class="alert alert-danger" id="loadError" hidden></div>
+<div class="list-bar" id="bar" hidden>
+  <form class="filters list-tools" id="filters">
+    <label class="field-inline search-field"><span class="sr-only">Search tools</span>{{ icon("search") }}<input type="search" name="q" placeholder="Search tools" autocomplete="off"></label>
+    <label class="field-inline"><span>Show</span><select name="show"><option value="">All</option><option value="yes">Allowed</option><option value="no">Not allowed</option><option value="bad">With a problem</option></select></label>
+  </form>
+</div>
+<div class="stack is-live" id="groups"><p class="muted">Loading…</p></div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, $ = (id) => document.getElementById(id), ADMIN = {{ may_configure|tojson }}, SOURCES = {{ may.sources|tojson }}, f = $('filters');
+  const GROUPS = [
+    ['connector', 'Data sources', '/connectors', 'Connect a SIEM, EDR or log platform.', 'Add a data source'],
+    ['mcp', 'MCP servers', '/mcp', 'Connect ticketing, asset inventory or other tools.', 'Add an MCP server'],
+    ['threat_intelligence', 'Threat intelligence', '/intel', 'Connect a provider for IOCs & IOAs', 'Add a provider']];
+  const API = { connector: '/api/connectors/', threat_intelligence: '/api/ti-providers/' };
+  const href = (x) => (x.case_kind === 'incident' ? '/incidents/' : '/hunts/') + encodeURIComponent(x.case_id), at = (t) => esc(V.utc(t).slice(0, 16)) + ' UTC', times = (x) => x + (x === 1 ? ' time' : ' times');
+  let tools = [];
+  const failed = (t) => t.status === 'error', show = (t) => (!f.q.value.trim() || (t.name + ' ' + t.server + ' ' + t.description).toLowerCase().includes(f.q.value.trim().toLowerCase())) && ({ yes: t.allowed, no: !t.allowed, bad: failed(t) }[f.show.value] ?? true);
+  function row(t, page) {
+    const u = t.last_used, own = API[t.source], bad = failed(t);
+    const used = [t.calls_by_ai ? times(t.calls_by_ai) + ' by the AI' : '', t.calls_by_people ? times(t.calls_by_people) + ' by people' : ''].filter(Boolean).join(', ');
+    const state = t.allowed ? (bad ? '<strong class="text-danger">Allowed, but the last test failed</strong>' : '<strong class="text-ok">Allowed</strong>' + (t.status === 'connected' ? '' : '<small>Connection not tested</small>')) : '<strong>Not allowed</strong><small>' + esc(t.reason) + '</small>';
+    let act = '';
+    if (SOURCES && own) act = !t.allowed ? '<button class="btn btn-xs" type="button" data-on="' + t.id + '" data-source="' + t.source + '">Switch on<span class="sr-only"> ' + esc(t.name) + '</span></button>' : t.status !== 'connected' ? '<button class="btn btn-xs" type="button" data-test="' + t.id + '" data-source="' + t.source + '">' + (t.last_checked_at ? 'Test again' : 'Test') + '<span class="sr-only"> ' + esc(t.name) + '</span></button>' : '';
+    else if (ADMIN && (!t.allowed || bad)) act = '<a class="btn btn-xs" href="' + page + (t.server_id ? '#mcp' + t.server_id : '') + '">Go to server<span class="sr-only"> of ' + esc(t.name) + '</span></a>';
+    return '<li><div>' + (own ? '<b>' + esc(t.name) + '</b>' : '<code>' + esc(t.name) + '</code> <small class="muted">' + esc(t.server) + '</small>') + (t.default ? ' <span class="badge">Default</span>' : '') +
+      '<p>' + esc((t.description || 'The server gives no description.').slice(0, 260)) + '</p>' + (bad && t.last_error ? '<p class="text-danger">' + esc(t.last_error) + '</p>' : '') +
+      '<p class="muted small">' + (used ? 'Used ' + used + (u && u.case_id ? ', last ' + at(u.at) + ' in <a href="' + href(u) + '">' + esc(u.case_id) + '</a>' : '') + '.' : 'No result stored yet.') + '</p></div><span class="tool-state">' + state + '</span><span class="tool-do">' + act + '</span></li>';
+  }
+  function draw() {
+    const filtered = f.q.value.trim() || f.show.value; let hits = 0;
+    const html = GROUPS.map(([key, title, page, why, add]) => {
+      const all = tools.filter(t => t.source === key), list = all.filter(show); hits += list.length;
+      if (filtered && !list.length) return '';
+      return '<section class="card" aria-labelledby="g-' + key + '"><div class="card-head"><div><h2 id="g-' + key + '">' + title + '</h2>' + (all.length ? '<p class="card-state">' + all.filter(t => t.allowed).length + ' of ' + all.length + ' allowed</p>' : '') + '</div>' + (all.length ? '<a class="btn btn-sm" href="' + page + '">' + ((key === 'mcp' ? ADMIN : SOURCES) ? 'Manage' : 'Open') + '<span class="sr-only"> ' + title + '</span></a>' : '') + '</div>' +
+        (all.length ? '<ul class="tool-list">' + list.map(t => row(t, page)).join('') + '</ul>' : '<div class="fix quiet"><p>' + why + '</p>' + ((key === 'mcp' ? ADMIN : SOURCES) ? '<a class="btn btn-sm" href="' + page + '">' + add + '</a>' : '') + '</div>') + '</section>';
+    }).join('');
+    $('groups').innerHTML = hits || !filtered ? html : '<div class="card empty"><span class="empty-mark">' + V.icon('filter') + '</span><h2>No matching tools</h2><button class="btn" type="button" id="clearBtn">Clear filters</button></div>';
+  }
+  async function load() {
+    let r;
+    try { r = await V.api('/api/tools'); }
+    catch (e) { $('loadError').textContent = 'Could not load the tools. ' + e.message; $('loadError').hidden = false; if (!tools.length) $('groups').innerHTML = ''; return; }
+    $('loadError').hidden = true; tools = r.tools; $('bar').hidden = tools.length < 2;
+    const bad = tools.filter(t => t.allowed && failed(t)).length;
+    if (tools.length) $('lede').textContent = 'The AI may use ' + r.counts.allowed + ' of ' + r.counts.total + (r.counts.total === 1 ? ' tool.' : ' tools.') + (bad ? ' ' + bad + ' of them failed the last connection test.' : '');
+    draw();
+  }
+  f.addEventListener('input', draw); f.addEventListener('submit', (e) => e.preventDefault());
+  $('groups').addEventListener('click', async (e) => {
+    if (e.target.id === 'clearBtn') { f.reset(); draw(); f.q.focus(); return; }
+    const b = e.target.closest('[data-on], [data-test]'); if (!b) return;
+    const d = b.dataset; b.disabled = true;
+    try {
+      if (d.on) { await V.api(API[d.source] + d.on, 'POST', { enabled: true }); V.toast('Switched on.', 'ok'); }
+      else { b.textContent = 'Testing…'; const r = await V.api(API[d.source] + d.test + '/test', 'POST', {}); V.toast(r.ok ? 'The source answered.' : 'The test failed. The reason is in the list.', r.ok ? 'ok' : 'err'); }
+    } catch (ex) { V.toast(ex.message, 'err'); }
+    load();
+  });
+  document.addEventListener('volk:reconnected', load); load();
+})();
+</script>
+{% endblock %}

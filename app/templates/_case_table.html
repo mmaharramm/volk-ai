@@ -1,0 +1,59 @@
+{# One list for the case pages and the overview: a row is one line, and opens in place for the rest.
+   Findings the AI ruled out do not count as waiting. "running" comes from the server. #}
+{% from "_macros.html" import icon %}
+{% macro waiting_findings(c) %}{{ (c.data.findings or [])|selectattr('finding_id', 'defined')|selectattr('finding_id')|rejectattr('human_disposition')|rejectattr('handed_to')|rejectattr('status', 'equalto', 'ruled_out')|list|length }}{% endmacro %}
+{% macro case_state(c, waiting) %}
+{%- set short = {'escalated': 'escalated', 'probable_malicious': 'threat, probably not active', 'suspicious': 'suspicious', 'inconclusive': 'inconclusive', 'visibility_gap': 'visibility gap'} -%}
+{%- if c.status == 'closed' -%}
+  {%- if c.outcome == 'benign_explained' -%}{{ 'Benign, recorded by a person' if c.data.outcome_override else 'Closed: benign' }}
+  {%- elif c.outcome -%}Closed: {{ short.get(c.outcome) or c.outcome_label }}
+  {%- else -%}Closed without an outcome{%- endif -%}
+{%- else -%}
+  {#- The same rule as the assessment on the case: a person confirmed a threat. Escalating alone does not. -#}
+  {%- set threat = c.outcome == 'probable_malicious' or (c.data.findings or [])|selectattr('human_disposition', 'defined')|selectattr('human_disposition', 'equalto', 'true_positive')|list -%}
+  {%- set handed = 'Escalated to ' ~ (c.data.escalated_to or 'incident response') if c.outcome == 'escalated' and not threat else '' -%}
+  {%- set parts = (['AI run in progress'] if c.running else []) + ([waiting ~ ' to decide'] if waiting else []) -%}
+  {%- if threat -%}<strong class="is-threat">Threat confirmed</strong>{{ ', ' if parts }}{%- elif handed -%}{{ handed }}{{ ', ' if parts }}{%- endif -%}
+  {%- if parts -%}<strong>{{ parts|join(', ') }}</strong>
+  {%- elif not threat and not handed -%}{{ 'Ready to close' if c.outcome else 'Open' }}{%- endif -%}
+{%- endif -%}
+{% endmacro %}
+{% macro case_row(c, where) %}
+{% set waiting = waiting_findings(c)|int if c.status == 'open' else 0 %}
+{% set href = ('/hunts/' if c.kind == 'hunt' else '/incidents/') ~ c.id %}
+<li class="case-row">
+  <div class="case-line">
+    <button class="case-open" type="button" aria-expanded="false" aria-controls="{{ where }}-{{ c.id }}" aria-label="Details of {{ c.title }}">{{ icon('chevron-down') }}</button>
+    <span class="case-kind" title="{{ 'Hunt' if c.kind == 'hunt' else 'Incident' }}">{{ icon('hunt' if c.kind == 'hunt' else 'incident') }}<span class="sr-only">{{ 'Hunt' if c.kind == 'hunt' else 'Incident' }}</span></span>
+    <span class="case-name"><a class="case-title" href="{{ href }}">{{ c.title }}</a>{% if c.data.source_hunt_id and not c.title.startswith('[Escalated from') %}<small>From <a href="/hunts/{{ c.data.source_hunt_id }}">{{ c.data.source_hunt_id }}</a></small>{% endif %}</span>
+    <span class="case-state">{{ case_state(c, waiting) }}</span>
+    <span class="case-prio">{% if c.kind == 'hunt' %}<span class="sr-only">Priority </span>{{ c.priority_score }}/12{% else %}<span class="sr-only">Severity </span><span class="sev sev-{{ c.severity or 'medium' }}">{{ c.severity_label }}</span>{% endif %}</span>
+    <span class="case-when"><span class="sr-only">Updated </span>{{ c.updated_at[:16].replace('T', ' ') }}<span class="sr-only"> UTC</span></span>
+  </div>
+  <div class="case-more" id="{{ where }}-{{ c.id }}" hidden>
+    {% if waiting %}<div class="case-waiting"><h3>Findings to decide</h3><ul>{% for f in (c.data.findings or [])|selectattr('finding_id', 'defined')|selectattr('finding_id')|rejectattr('human_disposition')|rejectattr('handed_to')|rejectattr('status', 'equalto', 'ruled_out') %}{% if loop.index <= 5 %}<li><a href="{{ href }}#panel-findings">{{ f.title or 'Untitled finding' }}</a></li>{% elif loop.index == 6 %}<li><a href="{{ href }}#panel-findings">{{ waiting - 5 }} more</a></li>{% endif %}{% endfor %}</ul></div>{% endif %}
+    <dl>
+      <div><dt>Outcome</dt><dd>{{ c.outcome_label if c.outcome else 'Not recorded' }}</dd></div>
+      <div><dt>Stage</dt><dd>{{ c.phase_label }}</dd></div>
+      <div><dt>Owner</dt><dd>{{ c.owner or 'Unassigned' }}</dd></div>
+      {% if c.data.asset_scope %}<div><dt>Scope</dt><dd>{{ c.data.asset_scope|truncate(120) }}</dd></div>{% endif %}
+      <div><dt>ID</dt><dd class="mono">{{ c.id }}</dd></div>
+    </dl>
+    <div class="case-actions">{% if waiting %}<a class="btn btn-sm btn-primary" href="{{ href }}#panel-findings">Review findings</a>{% endif %}<a class="btn btn-sm" href="{{ href }}">Open case</a></div>
+  </div>
+</li>
+{% endmacro %}
+{% macro case_head(prio) %}<div class="case-line case-heads" aria-hidden="true"><span></span><span></span><span>Name</span><span>Status</span><span>{{ prio }}</span><span>Updated (UTC)</span></div>{% endmacro %}
+{% macro case_table(cases, prio='Priority') %}
+{{ case_head(prio) }}<ul class="case-list">{% for c in cases %}{{ case_row(c, 'c') }}{% endfor %}</ul>
+{% endmacro %}
+{# Three sections that fold. "all_open" keeps every match of a search in sight; "part" says that more cases are on other pages. #}
+{% macro case_groups(cases, prio, all_open=False, part=False) %}
+{% set g = namespace(decide=[], open=[], closed=[]) %}
+{% for c in cases %}{% if c.status == 'closed' %}{% set g.closed = g.closed + [c] %}{% elif waiting_findings(c)|int %}{% set g.decide = g.decide + [c] %}{% else %}{% set g.open = g.open + [c] %}{% endif %}{% endfor %}
+{{ case_head(prio) }}
+{% for label, rows in [('Needs a decision', g.decide), ('Open', g.open), ('Closed', g.closed)] if rows %}
+<details class="case-group"{% if all_open or label != 'Closed' or not (g.decide or g.open) %} open{% endif %}><summary>{{ icon('chevron-down') }}<h2>{{ label }}</h2><span class="muted">{{ rows|length }}{{ ' on this page' if part }}</span></summary>
+<ul class="case-list">{% for c in rows %}{{ case_row(c, 'c') }}{% endfor %}</ul></details>
+{% endfor %}
+{% endmacro %}

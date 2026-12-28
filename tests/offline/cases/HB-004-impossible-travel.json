@@ -1,0 +1,13 @@
+{
+  "id": "HB-004",
+  "name": "Impossible travel and inbox rule",
+  "kind": "hunt",
+  "scenario": "impossible_travel",
+  "title": "Hunt: impossible travel followed by suspicious inbox rule",
+  "hypothesis": "An adversary has stolen a finance user's credentials and is signing in from an unusual location, then creating a hidden inbox rule to persist access to email.",
+  "disproving_condition": "The hypothesis is disproved if the sign-ins are from approved corporate egress/VPN ranges and the inbox rule was created by the user through the approved mail client.",
+  "asset_scope": "Finance identities in Entra ID",
+  "expected_techniques": ["T1078.004", "T1621", "T1114.003"],
+  "expected_outcome": "escalated",
+  "expected_customer_notice_terms": ["FIN-LT-044", "Incident Response"]
+}

@@ -1,0 +1,16 @@
+{
+  "key": "linux-persistence",
+  "name": "Linux persistence investigation",
+  "area": "endpoint",
+  "needs": "Linux auditd, process, file and authentication logs",
+  "description": "Investigates persistence on Linux hosts through systemd services, SSH authorized keys, shell startup files, dynamic linker preloading, account changes and other autostart mechanisms.",
+  "guidance": "Question: Which Linux hosts gained systemd services, SSH authorized keys, shell startup changes or linker preload entries, under which account, and what do they execute?\n\n1. Check the source: Confirm Linux hosts forward auditd events (file writes, execve, user and group changes), systemd journal, auth logs and EDR telemetry for the hosts in the case. Count file-change and process events per host per day and check agent last-seen. If auditd is absent, search EDR file-integrity monitoring, package logs and login records, and record which sources answered.\n\n2. Main search: Search from 7 days before to 7 days after the alert for new or modified systemd unit files in /etc/systemd/system, ~/.config/systemd/user and /usr/lib/systemd, with ExecStart running shells, interpreters, curl, wget or binaries from /tmp, /dev/shm or home directories; new entries in ~/.ssh/authorized_keys or other AuthorizedKeysFile paths; edits to .bashrc, .profile, .bash_profile, /etc/profile.d and .zshrc with downloaders or reverse shells; /etc/ld.so.preload or LD_PRELOAD changes. Return host, user, path, writing process, content or hash and time.\n\n3. Wider search: Query by file path, command line, hash, public key fingerprint or comment, user and process; list other hosts with the same key, unit or hash. Search new local or UID 0 accounts, sudoers changes, passwd and shadow edits, PAM changes, cron and systemd timers, and container escapes.\n\n4. Pivots: For each entry search execution: process tree, network connections, child scripts, dropped files, credential access and other persistence. Search shell history and authentication logs for the session that wrote it and later logins with the new key.\n\n5. Before and after: Extend 72 hours both ways; find initial access or exploitation before persistence, and execution, beaconing or lateral movement after it.\n\n6. Harmless lookalikes to tell apart: Package updates, configuration management, monitoring agents, administrator SSH key rollouts, developer dotfiles and container runtime units look the same. Search package manager events for the file, whether the writing user and source IP are known administrators, whether the key appears on other hosts, and whether the same change repeats from automation.\n\nFor the analyst: verify configuration and change records, inspect the unit, key or script, check ownership and package hashes, and preserve evidence before removal.",
+  "technique_ids": [
+    "T1543.002",
+    "T1098.004",
+    "T1546.004",
+    "T1574.006"
+  ],
+  "sources": [],
+  "known_test": "On an isolated lab Linux host, add a harmless systemd user unit and a test key with a comment to authorized_keys, then confirm auditd or journal logs are searchable for the file writes and process."
+}

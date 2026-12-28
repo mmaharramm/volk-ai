@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Report check{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Report check</h1>
+    <p class="lede">Check a threat report against your data sources. Each item gets an answer: found, could not be checked, or not found.</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn btn-primary" href="/reports/new">{{ icon("plus") }} New report</a>
+  </div>
+</section>
+
+{% if reports %}
+<section class="card" aria-label="Reports">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Report</th><th>Source</th><th>Items</th><th>Checked items</th><th>Status</th><th>Updated</th></tr></thead>
+      <tbody>
+      {% for r in reports %}
+        {% set inds = r["items"]|selectattr("kind", "equalto", "indicator")|list %}
+        {% set behs = r["items"]|selectattr("kind", "equalto", "behaviour")|list %}
+        {% set done = r["answers"]|length %}
+        <tr>
+          <td class="wrap"><a href="/reports/{{ r.id }}"><strong>{{ r.title }}</strong></a><br><span class="muted small mono">{{ r.id }}</span></td>
+          <td>{{ r.source_name or "Pasted text" }}</td>
+          <td>{{ inds|length }} indicator{{ "" if inds|length == 1 else "s" }}{% if behs %} · {{ behs|length }} behaviour{{ "" if behs|length == 1 else "s" }}{% endif %}</td>
+          <td>{{ done }}</td>
+          <td>{% if r.status == 'checked' %}<span class="badge badge-ok">Checked</span>{% elif r.status == 'searching' %}<span class="badge badge-warn">Searching</span>{% elif r.case_id %}<span class="badge">Hunt started</span>{% else %}<span class="badge">Draft</span>{% endif %}</td>
+          <td class="small muted">{{ (r.updated_at or "")[:16].replace("T", " ") }} UTC</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% else %}
+<div class="card empty">
+  <span class="empty-mark">{{ icon("finding") }}</span>
+  <h2>No reports checked yet</h2>
+  <p class="muted">Paste the text of a report or add a PDF or Word file. Volk finds indicators first; you review everything before any search runs.</p>
+  <a class="btn btn-primary" href="/reports/new">Add a report</a>
+</div>
+{% endif %}
+{% endblock %}

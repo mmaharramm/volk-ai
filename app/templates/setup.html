@@ -1,0 +1,15 @@
+{% extends "_auth.html" %}
+{% from "_macros.html" import secret, marked, go %}
+{% block title %}Create your account{% endblock %}
+{% block content %}
+<h1>Create your account</h1>
+<p class="login-lede">This is the first account, so it can change all settings.{% if shared_password %} The shared password stops working once it exists.{% endif %}</p>
+{% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+<form method="post" action="/setup" data-twice>
+  {% if code_needed %}{{ marked('code', 'Setup code', 'key', hint='The code is in the terminal where Volk was started.', attrs='autocomplete="off" placeholder="Enter the setup code" autofocus') }}{% endif %}
+  {{ marked('name', 'Name', 'user', name or '', '2 to 32 small letters, digits, dots, hyphens or underscores. It starts with a letter.', 'autocomplete="username" placeholder="Choose a username" minlength="2" maxlength="32"' ~ ('' if code_needed else ' autofocus')) }}
+  {{ secret('password', 'Password', 'new-password', 'At least 12 characters. A few words in a row work well.', placeholder='Choose a password', mark=True) }}
+  {{ secret('password_again', 'Password again', 'new-password', placeholder='Enter the password again', mark=True) }}
+  {{ go('Create account') }}
+</form>
+{% endblock %}

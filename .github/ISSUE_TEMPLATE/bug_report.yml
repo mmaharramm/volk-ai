@@ -1,0 +1,63 @@
+name: Bug report
+description: Report an installation, interface or runtime bug with sanitized synthetic steps.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not upload real telemetry, credentials, setup codes, databases, recordings or tenant screenshots.** Use synthetic values and minimal steps only. Security vulnerabilities belong in private reporting (see SECURITY.md), not public issues.
+  - type: input
+    id: build
+    attributes:
+      label: Volk build / version
+      description: Commit, tag or wheel/package version (`volk version`).
+      placeholder: e.g. 0.1.0 (commit abc1234)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install path
+      options:
+        - Fresh source clone / extracted ZIP
+        - Wheel package
+        - Container / Docker / Podman
+        - Existing upgraded workspace
+        - Other (describe below)
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser / client
+      description: Browser and version for UI issues, or API client for API issues.
+      placeholder: e.g. Chromium 126, Firefox 130, curl
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected outcome
+      description: What should have happened?
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed outcome
+      description: Include the exact message or error code. Remove real names, hosts, tokens and identifiers.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Minimal sanitized steps to reproduce
+      description: Use synthetic data. Include relevant environment variables (without secrets) and logs.
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Data safety confirmation
+      options:
+        - label: I removed real tenant data, credentials, setup codes, database files, recordings and customer screenshots.
+          required: true

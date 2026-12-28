@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block title %}Assets{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>Assets</h1>
+    <p class="lede">Named in the evidence of your cases. This is not an inventory.</p>
+  </div>
+</section>
+<form class="list-bar" id="tools">
+  <div class="seg" id="types" role="group" aria-label="Type">{% for t, label in [('host', 'Hosts'), ('user', 'Users'), ('ip', 'IP addresses'), ('domain', 'Domains')] %}<button type="button" data-type="{{ t }}">{{ label }}</button>{% endfor %}</div>
+  <div class="filters list-tools">
+    <label class="field-inline search-field">{{ icon("search") }}<span class="sr-only">Search assets</span><input type="search" name="q" placeholder="Search by name"></label>
+    <label class="field-inline"><span>Type</span><select name="type"><option value="">All types</option>{% for t, label in [('host', 'Hosts'), ('user', 'Users'), ('ip', 'IP addresses'), ('domain', 'Domains'), ('url', 'URLs'), ('email', 'Email addresses'), ('hash', 'File hashes'), ('process', 'Processes'), ('file', 'Files')] %}<option value="{{ t }}">{{ label }}</option>{% endfor %}</select></label>
+    <label class="field-inline"><span>Sort</span><select name="sort"><option value="case_count">Most cases</option><option value="last_seen">Last seen</option><option value="first_seen">First seen</option><option value="value">Name</option></select></label>
+  </div>
+</form>
+<div class="card table-card">
+  <div id="list" class="is-live list-body"><div class="loading-row"><div class="spinner sm"></div> Loading…</div></div>
+</div>
+<div class="pager" id="pager" hidden></div>
+<p class="fresh" id="fresh"></p>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const V = window.Volk, esc = V.esc, $ = (id) => document.getElementById(id), tools = $('tools');
+  const url = new URLSearchParams(location.search);
+  let page = 1, turn = 0, rows = [];
+  const NAMES = { ip: 'IP address', url: 'URL', hash: 'File hash', email: 'Email address' }, name = (t) => NAMES[t] || t.charAt(0).toUpperCase() + t.slice(1);
+  // Hosts first. A search that comes from elsewhere looks at every type.
+  tools.q.value = url.get('value') ? '' : url.get('q') || ''; tools.type.value = url.get('type') || (url.get('q') ? '' : 'host');
+  const caseHref = (c) => (c.kind === 'incident' ? '/incidents/' : '/hunts/') + encodeURIComponent(c.case_id);
+  // The next step depends on the kind of asset. Both links only fill in a form; nothing is sent from here.
+  const LOOKUP = ['ip', 'domain', 'url', 'hash'];
+  const step = (type, value, size) => LOOKUP.includes(type)
+    ? '<a class="btn ' + size + '" href="/intel?indicator=' + encodeURIComponent(value) + '" aria-label="Look up ' + esc(value) + '">Look up</a>'
+    : '<a class="btn ' + size + '" href="/hunts/new?asset_scope=' + encodeURIComponent(value) + '" aria-label="New hunt for ' + esc(value) + '">New hunt</a>';
+  async function details(type, value) {
+    const body = V.reader(value, '<p class="muted">Loading…</p>');
+    try {
+      const r = await V.api('/api/entity?type=' + encodeURIComponent(type) + '&value=' + encodeURIComponent(value));
+      body.innerHTML = '<div class="kv-list"><div><span>Type</span><span>' + esc(name(r.entity.type)) + '</span></div><div><span>First seen</span><span>' + esc(V.utc(r.entity.first_seen)) + ' UTC</span></div><div><span>Last seen</span><span>' + esc(V.utc(r.entity.last_seen)) + ' UTC</span></div></div>' +
+        '<div class="btn-row mt-16">' + step(r.entity.type, r.entity.value, 'btn-sm') + '<a class="btn btn-sm" href="/findings?entity=' + encodeURIComponent(value) + '">Findings that involve it</a></div><div class="divider"></div>' +
+        r.cases.map(c => '<div class="rule-row"><div><a href="' + caseHref(c) + '"><strong>' + esc(c.title) + '</strong></a><small>' + (c.kind === 'incident' ? 'Incident' : 'Hunt') + ' ' + esc(c.case_id) + ', ' + esc(c.status) + '</small><div class="mt-8">' + c.evidence.map(e => '<button class="ev-link mono" type="button" title="' + esc(e.title) + '" data-evidence="' + esc(e.evidence_id) + '">' + esc(e.evidence_id) + '</button>').join('') + '</div></div></div>').join('');
+    } catch (e) { body.innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; }
+  }
+  async function load() {
+    const mine = ++turn, p = new URLSearchParams({ page: page, page_size: 25, sort: tools.sort.value });
+    if (tools.q.value.trim()) p.set('q', tools.q.value.trim());
+    if (tools.type.value) p.set('type', tools.type.value);
+    document.querySelectorAll('[data-type]').forEach(b => { if (b.dataset.type === tools.type.value) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+    let r;
+    try { r = await V.api('/api/entities?' + p); } catch (e) { if (mine === turn) { $('fresh').textContent = ''; V.toast('Could not refresh this list. ' + e.message, 'err'); if (!rows.length) $('list').innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; } return; }
+    if (mine !== turn) return;
+    rows = r.entities; V.fresh($('fresh'), r.generated_at);
+    $('list').innerHTML = rows.length ? '<div class="table-wrap"><table class="data-table stack-table"><thead><tr><th>Name</th>' + (tools.type.value ? '' : '<th>Type</th>') + '<th>Cases</th><th class="num">Evidence</th><th>Last seen (UTC)</th><th><span class="sr-only">Next step</span></th></tr></thead><tbody>' + rows.map((e, i) =>
+      '<tr><td data-l="Name"><button class="row-link mono" type="button" data-i="' + i + '">' + esc(e.value) + '</button></td>' + (tools.type.value ? '' : '<td data-l="Type">' + esc(name(e.type)) + '</td>') + '<td data-l="Cases"><span>' + (e.case_count > 1 ? '<strong>' + e.case_count + '</strong> ' : '') + e.cases.slice(0, 3).map(c => '<a class="mono" href="' + caseHref(c) + '" title="' + esc(c.title) + '">' + esc(c.case_id) + '</a>').join(', ') + (e.cases.length > 3 ? ' and ' + (e.case_count - 3) + ' more' : '') + '</span></td><td data-l="Evidence" class="num">' + e.evidence_count + '</td><td data-l="Last seen" class="nowrap mono small">' + esc(V.utc(e.last_seen).slice(0, 16)) + '</td><td data-l="Next step">' + step(e.type, e.value, 'btn-xs') + '</td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="empty small-empty"><span class="empty-mark">' + V.icon('entity') + '</span><h2>' + (tools.q.value ? 'No matches' : tools.type.value ? 'None of this type yet' : 'Nothing collected yet') + '</h2><p class="muted">' + (tools.q.value ? 'Try a shorter search or another type.' : 'Names appear here once a case has evidence.') + '</p></div>';
+    $('pager').hidden = r.pages < 2;
+    $('pager').innerHTML = '<span>' + r.total + ' in total, page ' + r.page + ' of ' + r.pages + '</span><button class="btn btn-xs" type="button" data-p="-1"' + (r.page < 2 ? ' disabled' : '') + '>Previous</button><button class="btn btn-xs" type="button" data-p="1"' + (r.page >= r.pages ? ' disabled' : '') + '>Next</button>';
+  }
+  let timer;
+  tools.addEventListener('submit', (e) => { e.preventDefault(); page = 1; load(); });
+  tools.q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { page = 1; load(); }, 250); });
+  tools.addEventListener('change', (e) => { if (e.target !== tools.q) { page = 1; load(); } });
+  $('types').addEventListener('click', (e) => { const b = e.target.closest('[data-type]'); if (b) { tools.type.value = b.dataset.type; page = 1; load(); } });
+  $('list').addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) details(rows[b.dataset.i].type, rows[b.dataset.i].value); });
+  $('pager').addEventListener('click', (e) => { const b = e.target.closest('[data-p]'); if (b) { page += +b.dataset.p; load(); } });
+  document.addEventListener('volk:reconnected', load);
+  load(); if (url.get('value')) details(url.get('type') || 'host', url.get('value'));
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,63 @@
+name: Incorrect evidence or coverage decision
+description: Report a wrong "not found", missing visibility gap, incorrect citation or misleading coverage label.
+title: "[Evidence]: "
+labels: ["evidence-quality"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This template is for evidence and coverage quality. **Never attach real tenant logs, command lines from real hosts, credentials, recordings or customer screenshots.** Replace identifiers and reduce the case to minimal synthetic rows.
+  - type: input
+    id: build
+    attributes:
+      label: Volk build / version
+      placeholder: e.g. 0.1.0 (commit abc1234)
+    validations:
+      required: true
+  - type: dropdown
+    id: connector
+    attributes:
+      label: Data source kind
+      options:
+        - Built-in CrowdStrike NG-SIEM
+        - Built-in Microsoft Defender XDR
+        - Built-in Elasticsearch / OpenSearch
+        - Custom HTTP / JSON connector
+        - Report check
+        - Case workflow / findings / citations
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: synthetic_rows
+    attributes:
+      label: Minimal synthetic input and response
+      description: Synthetic query, minimal JSON rows/response shape and connector settings (no secrets). Include whether completion/total/time mappings were present.
+    validations:
+      required: true
+  - type: input
+    id: expected_state
+    attributes:
+      label: Expected state / reason
+      placeholder: e.g. could_not_check (incomplete_search), or found with partial-coverage warning
+    validations:
+      required: true
+  - type: input
+    id: actual_state
+    attributes:
+      label: Actual state / reason code
+      placeholder: e.g. not_found (not_found)
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Why this matters
+      description: Could this turn an unknown or incomplete search into a false all-clear or hide a gap?
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Data safety confirmation
+      options:
+        - label: This report contains only synthetic or properly sanitized data with no real credentials, hosts or tenant content.
+          required: true

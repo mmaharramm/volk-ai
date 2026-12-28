@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', path='report_check.css') }}">{% endblock %}
+{% block title %}{{ report.title }} · Report check{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1>{{ report.title }}</h1>
+    <p class="lede">{{ report.source_name }} · started {{ (report.created_at or '')[:16].replace("T", " ") }} UTC{% if report.status == 'checked' %} · checked {{ (report.checked_at or '')[:16].replace("T", " ") }} UTC{% endif %}</p>
+  </div>
+  <div class="head-actions"><a class="btn" href="/reports">{{ icon("arrow-left") }} Reports</a></div>
+</section>
+<div id="reportApp" class="rc-shell" data-report-id="{{ report.id }}"><p class="muted">Loading report…</p></div>
+<script id="reportInitial" type="application/json">{{ report|tojson }}</script>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='report_check.js') }}"></script>{% endblock %}
