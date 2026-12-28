@@ -52,6 +52,9 @@ CONTAINMENT_ACTIONS: dict[str, dict[str, str]] = {
 ROLES = ("analyst", "manager", "admin")
 POLICY_KEY = "approval_policy"
 ONE_PERSON: dict[str, Any] = {"mode": "one_person", "approvals": 1, "roles": list(ROLES)}
+# No connector or executor implements these in v0.1. Policy evaluation must never
+# be reported as write capability while this list is empty.
+REGISTERED_WRITE_CAPABILITIES: tuple[str, ...] = ()
 
 
 def clean_policy(raw: Any) -> dict[str, Any]:
@@ -108,8 +111,14 @@ class ActionGuard:
         self.execution_mode = execution_mode or settings.execution_mode
 
     @property
-    def writes_enabled(self) -> bool:
+    def policy_checks_enabled(self) -> bool:
         return self.execution_mode == "response_enabled"
+
+    @property
+    def writes_enabled(self) -> bool:
+        # Configuration alone never enables writes: an actual registered write
+        # capability is required as well. v0.1 registers none.
+        return self.policy_checks_enabled and bool(REGISTERED_WRITE_CAPABILITIES)
 
     def summary(self, policy: dict[str, Any] | None = None) -> dict[str, Any]:
         policy = policy or ONE_PERSON
@@ -117,7 +126,8 @@ class ActionGuard:
             "execution_mode": self.execution_mode,
             "read_only": not self.writes_enabled,
             "writes_enabled": self.writes_enabled,
-            "registered_write_capabilities": 0,
+            "policy_checks_enabled": self.policy_checks_enabled,
+            "registered_write_capabilities": len(REGISTERED_WRITE_CAPABILITIES),
             "supported_actions": list(CONTAINMENT_ACTIONS.keys()),
             "policy": {
                 "approval": policy,
@@ -134,8 +144,8 @@ class ActionGuard:
                 "Volk is running in read-only mode. AI and analysts can write response recommendations; "
                 "no connector exposes a containment or write method. Future write actions must pass "
                 "the approval policy of the team and cannot be approved by an AI."
-                if not self.writes_enabled
-                else "Response policy evaluation is enabled, but no write capabilities are registered in "
+                if not self.policy_checks_enabled
+                else "Response policy checks are enabled, but no write capabilities are registered in "
                 "this build. Volk never executes containment; approved requests still require manual "
                 "execution in the source platform and cannot be approved by an AI."
             ),
@@ -146,7 +156,7 @@ class ActionGuard:
         now, policy = now or datetime.now(timezone.utc), clean_policy(policy or ONE_PERSON)
         reasons: list[str] = []
 
-        if not self.writes_enabled:
+        if not self.policy_checks_enabled:
             return self._deny(
                 "read_only_mode",
                 "Containment is disabled: Volk is running in read-only mode. "
@@ -197,6 +207,7 @@ class ActionGuard:
             "reason": "All policy gates passed. Volk still does not execute the action; a human must run it in the source platform.",
             "action": req.action,
             "policy_version": req.policy_version,
+            "executed": False,
         }
 
     @staticmethod
