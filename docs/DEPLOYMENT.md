@@ -9,7 +9,7 @@ Volk runs as **one application process per workspace**. The active-run registry 
 Prerequisites: Docker Engine with the Compose plugin (or an equivalent Compose implementation), git and network access to pull the base image and Python dependencies.
 
 ```bash
-git clone <repository-url> volk
+git clone https://github.com/mmaharramm/volk.git volk
 cd volk
 cp .env.example .env
 docker compose up -d --build
@@ -68,7 +68,7 @@ Prerequisites: Python 3.11 or newer, git (or an extracted source archive), and a
 For a single-user workstation:
 
 ```bash
-git clone <repository-url> volk
+git clone https://github.com/mmaharramm/volk.git volk
 cd volk
 python3 -m venv .venv
 source .venv/bin/activate
@@ -86,7 +86,7 @@ Example for a dedicated Linux host. Adjust paths, user and group to your environ
 sudo useradd --system --home-dir /var/lib/volk --shell /usr/sbin/nologin volk
 sudo install -d -m 700 -o volk -g volk /var/lib/volk
 sudo install -d -m 755 -o root -g root /opt/volk
-sudo git clone <repository-url> /opt/volk
+sudo git clone https://github.com/mmaharramm/volk.git /opt/volk
 cd /opt/volk
 sudo python3 -m venv .venv
 sudo .venv/bin/python -m pip install -c constraints.txt .

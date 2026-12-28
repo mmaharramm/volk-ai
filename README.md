@@ -15,7 +15,7 @@ Volk runs as one application process per workspace, with a local SQLite database
 ### Docker Compose (recommended for a server)
 
 ```bash
-git clone <repository-url> volk
+git clone https://github.com/mmaharramm/volk.git volk
 cd volk
 cp .env.example .env
 docker compose up -d --build
@@ -31,7 +31,7 @@ Volk's data lives in the Compose volume `volk_data`. `docker compose stop` prese
 **Prerequisites:** Python 3.11 or newer and a shell. The commands below are for macOS/Linux shells; on Windows use PowerShell or WSL with equivalent `python -m venv` commands.
 
 ```bash
-git clone <repository-url> volk
+git clone https://github.com/mmaharramm/volk.git volk
 cd volk
 python3 -m venv .venv
 source .venv/bin/activate
