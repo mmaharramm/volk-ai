@@ -1,6 +1,6 @@
 # Security policy
 
-Volk is a **read-only** defensive harness. It does not execute containment, blocking, isolation or other write actions. Please read [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and controls.
+Volk is a defensive harness that runs **read-only by default** and does not include containment, blocking, isolation or other write actions in v0.1. Please read [`docs/SECURITY.md`](docs/SECURITY.md) for the full threat model and controls.
 
 ## Reporting a vulnerability
 

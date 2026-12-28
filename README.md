@@ -1,10 +1,10 @@
-<p align="center"><img src="docs/brand/volk-watch.png" width="100%" alt="Volk — evidence-first, read-only threat hunting and incident response"></p>
+<p align="center"><img src="docs/brand/volk-watch.png" width="100%" alt="Volk — evidence-first threat hunting and incident response"></p>
 
 # Volk
 
-**Volk is a self-hosted, read-only threat-hunting and incident-response workspace that keeps evidence, uncertainty, coverage gaps and human decisions together.**
+**Volk is a self-hosted threat-hunting and incident-response workspace that keeps evidence, uncertainty, coverage gaps and human decisions together.**
 
-> **Version 0.1.0.** Volk is self-hosted software you deploy on your own machine or server. It has no containment or deployment actions, does not replace analyst judgement, and is not a compliance-certified product. Built-in connectors follow vendor documentation and are tested against mocked fixtures; validate them against your own tenant before relying on them for live investigations.
+> **Version 0.1.0.** Volk is self-hosted software you deploy on your own machine or server. It is **read-only by default**; configure data sources, models, skills, roles and integrations to fit your workflow. It does not replace analyst judgement, and is not a compliance-certified product. Built-in connectors follow vendor documentation and are tested against mocked fixtures; validate them against your own tenant before relying on them for live investigations.
 
 Volk is strongest when a search comes back empty. It shows what was searched, what the log source could or could not confirm, what argues for and against a conclusion, and what a person decided. A person closes a case; the AI cannot.
 
@@ -15,7 +15,7 @@ Volk runs as one application process per workspace, with a local SQLite database
 ### Docker Compose (recommended for a server)
 
 ```bash
-git clone https://github.com/mmaharramm/volk.git volk
+git clone https://github.com/mmaharramm/volk-ai.git volk
 cd volk
 cp .env.example .env
 docker compose up -d --build
@@ -31,7 +31,7 @@ Volk's data lives in the Compose volume `volk_data`. `docker compose stop` prese
 **Prerequisites:** Python 3.11 or newer and a shell. The commands below are for macOS/Linux shells; on Windows use PowerShell or WSL with equivalent `python -m venv` commands.
 
 ```bash
-git clone https://github.com/mmaharramm/volk.git volk
+git clone https://github.com/mmaharramm/volk-ai.git volk
 cd volk
 python3 -m venv .venv
 source .venv/bin/activate
@@ -156,7 +156,7 @@ Before any live run, know what leaves the local server:
 - **Local data:** `data/volk.db` stores cases, evidence, the entity index and audit logs; `data/secret.key` decrypts stored credentials. Back up and protect the whole data folder like a password.
 - **Voice dictation:** optional, local-only when configured with Whisper; audio is sent to Volk's own server, transcribed by the local process, deleted immediately and never stored. OS dictation such as Superwhisper works without server configuration. See [docs/VOICE.md](docs/VOICE.md).
 
-Volk is read-only by design: no connector has a write method, SQLite forces `read_only=1`, startup refuses any execution mode except `read_only`, and the policy guard blocks write/DDL/response syntax and write-like MCP tools. Configuration, not Volk, enforces the permissions of custom HTTP endpoints and MCP servers. See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model.
+**Safety boundary:** in v0.1 no connector has a write method, SQLite forces `read_only=1`, startup refuses any execution mode except `read_only`, and the policy guard blocks write/DDL/response syntax and write-like MCP tools. Configuration, not Volk, enforces the permissions of custom HTTP endpoints and MCP servers. See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model.
 
 ## Known limitations
 

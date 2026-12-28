@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Volk is read-only in v0.1 and prioritizes evidence quality, explicit coverage limits and analyst review. Do not include real tenant data or credentials.
+        Volk prioritizes evidence quality, explicit coverage limits and analyst review. Do not include real tenant data or credentials.
   - type: textarea
     id: problem
     attributes:
@@ -18,7 +18,7 @@ body:
     id: proposal
     attributes:
       label: Proposed change
-      description: Describe the workflow and why it fits Volk's read-only, evidence-first approach.
+      description: Describe the workflow and why it fits Volk's evidence-first approach.
     validations:
       required: true
   - type: dropdown
@@ -39,7 +39,7 @@ body:
   - type: textarea
     id: safety
     attributes:
-      label: Privacy, read-only and coverage impact
+      label: Privacy, coverage and safety impact
       description: What new data leaves the host, what permissions are needed, and how should uncertain coverage be shown?
   - type: checkboxes
     id: confirm
