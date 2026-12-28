@@ -8,6 +8,43 @@
 
 Volk is strongest when a search comes back empty. It shows what was searched, what the log source could or could not confirm, what argues for and against a conclusion, and what a person decided. A person closes a case; the AI cannot.
 
+## Inside VOLK
+
+Excel launched encoded PowerShell on a finance workstation. An IT workstation ran a similar command. Which one needs investigation?
+
+![A synthetic hunt connects Office and HTTPS evidence to a high-severity finding and rules out an approved IT patch job.](docs/demo/walkthroughs/hunt.gif)
+
+*Simplified view of a synthetic investigation.* [Static diagram](docs/demo/hunt-summary.png) · [Full platform screenshot](docs/demo/screenshots/04-trace.png)
+
+<details>
+<summary>From report to hunt</summary>
+
+An employee notices a PowerShell window after opening an invoice. Inspect the intake conversation and the case awaiting review.
+
+![From report to hunt](docs/demo/walkthroughs/intake.gif)
+
+</details>
+
+<details>
+<summary>Trace a finding</summary>
+
+Follow the highlighted path from a search result to a suspected threat and a draft detection.
+
+![Trace a finding](docs/demo/walkthroughs/graph.gif)
+
+</details>
+
+<details>
+<summary>Meet the five agents</summary>
+
+See the platform’s own character animations explain the planner, analyst, challenger, report writer and case question roles.
+
+![Meet the five agents](docs/demo/walkthroughs/agents.gif)
+
+</details>
+
+The intake and graph walkthroughs use annotated screenshots from separate test sessions. The agent animation illustrates how the roles contribute to an investigation.
+
 ## Deploy Volk
 
 Volk runs as one application process per workspace, with a local SQLite database and encrypted credentials in a data directory. Both deployment paths below only need a shell and either Docker Compose or Python 3.11+.
