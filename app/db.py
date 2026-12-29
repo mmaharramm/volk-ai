@@ -3000,7 +3000,7 @@ class Store:
                 """INSERT INTO llm_records(id, ts, case_id, run_id, stage, provider_name, model, privacy_mode,
                        request_enc, response_enc, request_chars, response_chars, input_tokens, output_tokens, duration_ms)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (rid, now, case_id, run_id, stage[:40], provider_name[:120], model[:120], "raw",
+                (rid, now, case_id, run_id, stage[:40], provider_name[:120], model[:160], "raw",
                  req_enc, resp_enc, len(request_text or ""), len(response_text or ""),
                  int(input_tokens or 0), int(output_tokens or 0), int(duration_ms or 0)),
             )

@@ -26,7 +26,7 @@ PROVIDER_KINDS = {
     "claude_code": {
         "label": "Claude subscription (Claude Code login)", "needs_key": False, "default_model": "sonnet",
         "plugin": True, "destination_label": "Sign-in", "destination": "Subscription sign-in on this computer",
-        "help": "Uses Claude Code installed and signed in on this computer. Volk stores no API key or Claude login. Enter sonnet, opus, haiku or a gateway/proxy model ID such as db-cld-opus-4-6; model IDs are passed to the CLI unchanged.",
+        "help": "Uses Claude Code installed and signed in on the computer running Volk. Volk stores no API key or Claude login. Model suggestions (sonnet, opus, haiku) are not fixed: enter your organization's exact model ID, for example db-cld-opus-4-6. Configure gateway/proxy access and credentials separately for the Volk service account (managed CLI profile or service environment); Volk does not forward arbitrary headers or tokens. An empty new selection uses sonnet. Save, then run Test with harmless test data and verify the destination independently.",
     },
     "opencode": {
         "label": "OpenCode connections (subscription or local)", "needs_key": False, "default_model": "",
@@ -62,7 +62,13 @@ def steps_in_outside(provider: dict[str, Any], every: list[dict[str, Any]]) -> l
 
 
 class ProviderError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: str = "provider_error", stage: str = "provider", status: int | None = None,
+                 exit_code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.stage = stage
+        self.status = status
+        self.exit_code = exit_code
 
 
 @dataclass
@@ -96,7 +102,8 @@ class LLMProvider:
                 else:
                     out = provider_plugins.complete_opencode(self.cfg, system, user)
             except provider_plugins.PluginError as exc:
-                raise ProviderError(str(exc)) from exc
+                raise ProviderError(str(exc), code=getattr(exc, "code", "plugin_error"), stage=getattr(exc, "stage", "plugin"),
+                                    status=getattr(exc, "status", None), exit_code=getattr(exc, "exit_code", None)) from exc
             return LLMResponse(**out)
         if self.kind == "anthropic":
             return self._anthropic(system, user, max_tokens)
@@ -324,6 +331,9 @@ def test_provider(cfg: dict[str, Any]) -> dict[str, Any]:
             max_tokens=64,
         )
         parsed = parse_json_response(resp.text)
-        return {"ok": bool(parsed.get("ok")), "message": f"Connected to {resp.model}.", "model": resp.model}
+        return {"ok": bool(parsed.get("ok")), "message": f"Connected to {resp.model}.", "model": resp.model,
+                "error_code": "", "stage": "test", "http_status": None, "exit_code": None}
     except Exception as exc:  # noqa: BLE001 - report any failure to the UI
-        return {"ok": False, "message": str(exc)}
+        return {"ok": False, "message": str(exc), "error_code": getattr(exc, "code", "provider_error"),
+                "stage": getattr(exc, "stage", "test"), "http_status": getattr(exc, "status", None),
+                "exit_code": getattr(exc, "exit_code", None)}

@@ -15,6 +15,7 @@ import re
 import ssl
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterator
@@ -38,6 +39,8 @@ def _normalise_pem(text: str) -> str:
     blocks = _PEM_CERT.findall(text)
     if not blocks:
         raise CACertError("The file does not contain a PEM X.509 certificate.")
+    if text.count("-----BEGIN CERTIFICATE-----") != len(blocks) or text.count("-----END CERTIFICATE-----") != len(blocks):
+        raise CACertError("The PEM file contains an incomplete or malformed certificate block.")
     if len(blocks) > MAX_CA_CERTS:
         raise CACertError(f"The CA bundle contains more than {MAX_CA_CERTS} certificates. Split it and upload only the internal CAs needed here.")
     out: list[str] = []
@@ -88,6 +91,35 @@ def normalise_ca_cert(raw: Any) -> str:
     return cert.public_bytes(serialization.Encoding.PEM).decode("ascii").strip() + "\n"
 
 
+def ca_warnings(ca_pem: str) -> list[str]:
+    """Non-blocking warnings for a validated CA bundle (leaf certificate, expired or not yet valid)."""
+    warnings: list[str] = []
+    now = datetime.now(timezone.utc)
+    try:
+        certs = x509.load_pem_x509_certificates(ca_pem.encode("ascii"))
+    except Exception:  # noqa: BLE001 - invalid bundles are rejected by normalise_ca_cert first
+        return ["The CA certificate could not be inspected."]
+    for cert in certs:
+        subject = cert.subject.rfc4514_string()
+        try:
+            bc = cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+            if bc.ca is False:
+                warnings.append(f"Certificate {subject} is not marked as a CA certificate (leaf certificate).")
+        except x509.ExtensionNotFound:
+            pass
+        try:
+            not_before = cert.not_valid_before_utc
+            not_after = cert.not_valid_after_utc
+        except AttributeError:  # older cryptography releases
+            not_before = cert.not_valid_before.replace(tzinfo=timezone.utc)
+            not_after = cert.not_valid_after.replace(tzinfo=timezone.utc)
+        if not_after < now:
+            warnings.append(f"Certificate {subject} expired on {not_after.strftime('%Y-%m-%d')}.")
+        elif not_before > now:
+            warnings.append(f"Certificate {subject} is not valid until {not_before.strftime('%Y-%m-%d')}.")
+    return warnings
+
+
 def _base_cafile() -> str:
     env_file = os.environ.get("SSL_CERT_FILE")
     if env_file and Path(env_file).is_file():
@@ -124,30 +156,38 @@ def verify_for(ca_pem: str | None, *, verify_tls: bool = True) -> bool | ssl.SSL
     return _context_for(ca + ("" if ca.endswith("\n") else "\n"))
 
 
-def combined_bundle_pem(ca_pem: str) -> str:
-    """Public/process roots plus this integration's CA, for child processes that need one file."""
+def combined_bundle_pem(ca_pem: str, extra_ca_pem: str = "") -> str:
+    """Public/process roots plus this integration's CA and any inherited Node-only CA."""
     parts: list[str] = []
     base = _base_cafile()
     try:
         parts.append(Path(base).read_text(encoding="ascii", errors="ignore"))
     except OSError:
         pass
+    if extra_ca_pem.strip():
+        parts.append(extra_ca_pem.strip() + "\n")
     parts.append(ca_pem.strip() + "\n")
     return "\n".join(p for p in parts if p.strip()) + "\n"
 
 
 @contextmanager
-def plugin_ca_env(ca_pem: str | None) -> Iterator[dict[str, str]]:
-    """Temporary CA files for Claude Code / OpenCode subprocesses, removed afterwards."""
+def plugin_ca_env(ca_pem: str | None, *, extra_ca_pem: str = "") -> Iterator[dict[str, str]]:
+    """Temporary CA files for Claude Code / OpenCode subprocesses, removed afterwards.
+
+    ``extra_ca_pem`` is an inherited NODE_EXTRA_CA_CERTS root bundle. It is combined with
+    the per-provider CA so both remain trusted in the child instead of replacing one.
+    """
     ca = str(ca_pem or "").strip()
+    extra = str(extra_ca_pem or "").strip()
     if not ca:
         yield {}
         return
+    node_bundle = "\n".join(p for p in (extra + "\n" if extra else "", ca + "\n") if p.strip()) + "\n"
     with tempfile.TemporaryDirectory(prefix="volk-ca-") as folder:
         custom = Path(folder) / "internal-ca.pem"
         combined = Path(folder) / "ca-bundle.pem"
-        custom.write_text(ca.strip() + "\n", encoding="ascii")
-        combined.write_text(combined_bundle_pem(ca), encoding="ascii")
+        custom.write_text(node_bundle, encoding="ascii")
+        combined.write_text(combined_bundle_pem(ca, extra), encoding="ascii")
         for path in (custom, combined):
             try:
                 path.chmod(0o600)

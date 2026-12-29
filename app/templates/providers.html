@@ -50,7 +50,7 @@
     </div>
     {% if may.models %}
     <div class="card-actions">
-      <button class="btn btn-sm{{ ' btn-primary' if main and p.health != 'healthy' and not needs_key }} test-provider" data-id="{{ p.id }}" type="button">{{ 'Test' if p.health == 'untested' else 'Test again' }}</button>
+      <button class="btn btn-sm{{ ' btn-primary' if main and p.health != 'healthy' and not needs_key }} test-provider" data-id="{{ p.id }}" type="button" title="Sends a harmless test request using the saved settings">{{ 'Test' if p.health == 'untested' else 'Test again' }}</button>
       {% if not main or p.id != main.id %}<button class="btn btn-sm{{ ' btn-primary' if not main }} default-provider" data-id="{{ p.id }}" type="button">Make default</button>{% endif %}
       <button class="btn btn-sm edit-provider" data-id="{{ p.id }}" type="button">Edit</button>
       <button class="btn btn-sm btn-ghost-danger delete-provider" data-id="{{ p.id }}" data-name="{{ p.name }}" type="button">Delete</button>
@@ -141,7 +141,7 @@
     }
     const seq = ++pluginSeq;
     pluginStatus.hidden = false;
-    pluginStatus.textContent = 'Checking this computer…';
+    pluginStatus.textContent = 'Checking CLI/sign-in status with saved settings…';
     pluginModelList.replaceChildren();
     const id = form.elements.id.value;
     const params = new URLSearchParams({ kind });
@@ -155,8 +155,8 @@
         option.value = value;
         return option;
       }));
-      let text = state.message || (state.ready ? 'Ready.' : 'Not ready.');
-      if (models.length) text += ' Suggested values: ' + models.slice(0, 12).join(', ') + (models.length > 12 ? ', and ' + (models.length - 12) + ' more' : '') + '. You can also enter a gateway or proxy model ID.';
+      let text = 'CLI/sign-in status (saved settings): ' + (state.message || (state.ready ? 'Ready.' : 'Not ready.'));
+      if (models.length) text += ' Model suggestions only: ' + models.slice(0, 12).join(', ') + (models.length > 12 ? ', and ' + (models.length - 12) + ' more' : '') + '. You can enter your organization\'s exact model ID.';
       pluginStatus.textContent = text;
     }).catch(() => {
       if (seq !== pluginSeq) return;
@@ -181,10 +181,10 @@
       baseUrlLabel.innerHTML = 'Base URL <small>(optional)</small>';
       form.elements.base_url.placeholder = "Leave blank for the maker's public address";
     }
-    form.elements.model.placeholder = kindSel.value === 'claude_code' ? 'sonnet, opus, haiku or gateway model ID'
+    form.elements.model.placeholder = kindSel.value === 'claude_code' ? 'sonnet, opus, haiku or exact organization model ID'
       : (kindSel.value === 'opencode' ? 'provider/model from opencode models' : 'Name of the model');
     document.getElementById('modelHint').textContent = kindSel.value === 'claude_code'
-      ? 'Aliases are suggestions only. Managed or gateway model IDs such as db-cld-opus-4-6 are passed unchanged to the selected CLI.'
+      ? 'Model suggestions only. Enter your organization\'s exact ID (for example db-cld-opus-4-6). Configure gateway access separately in the service account environment or CLI profile, save, then run Test. An empty new selection uses Sonnet.'
       : (kindSel.value === 'opencode' ? 'Use provider/model as listed by opencode models.' : '');
     document.getElementById('cliPathHint').textContent = kindSel.value === 'claude_code'
       ? 'Command name or path for the selected provider. Leave blank to use its default command on PATH.'
@@ -270,8 +270,9 @@
     if (fd.get('api_key') && !plugin) payload.api_key = fd.get('api_key');
     try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
     try {
-      if (id) await Volk.api('/api/providers/' + id, 'POST', payload); else await Volk.api('/api/providers', 'POST', payload);
-      Volk.closeDialog('providerDialog'); Volk.toast('Model saved.', 'ok'); setTimeout(() => location.reload(), 450);
+      const saved = id ? await Volk.api('/api/providers/' + id, 'POST', payload) : await Volk.api('/api/providers', 'POST', payload);
+      const warning = Volk.caWarning(saved);
+      Volk.closeDialog('providerDialog'); Volk.toast('Model saved.' + warning, warning ? 'err' : 'ok'); setTimeout(() => location.reload(), warning ? 3500 : 450);
     } catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
   });
 })();

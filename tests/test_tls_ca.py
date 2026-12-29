@@ -262,10 +262,12 @@ def test_plugin_subprocess_gets_ca_files_and_proxy_but_still_no_volk_secrets(tmp
         "json.dump(data, open(sys.argv[1], 'w'))\n",
         encoding="utf-8",
     )
+    inherited = tmp_path / "inherited-root.pem"
+    inherited.write_text(PEM2, encoding="ascii")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-leak")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.example:8080")
     monkeypatch.setenv("NO_PROXY", ".corp.example")
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/old/node-only.pem")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(inherited))
     cfg = {"kind": "claude_code", "ca_cert": PEM, "config": {"timeout_seconds": 10}}
     provider_plugins._run("claude_code", [sys.executable, str(script), str(marker)], config=cfg, timeout=10, cwd=str(tmp_path))
     seen = json.loads(marker.read_text())
@@ -273,12 +275,12 @@ def test_plugin_subprocess_gets_ca_files_and_proxy_but_still_no_volk_secrets(tmp
     assert seen["env"]["NO_PROXY"] == ".corp.example"
     assert seen["env"]["ANTHROPIC_API_KEY"] is None
     assert seen["env"]["SSL_CERT_FILE"] and seen["env"]["NODE_EXTRA_CA_CERTS"]
-    assert "Corp Internal Root" in x509.load_pem_x509_certificate(seen["files"]["NODE_EXTRA_CA_CERTS"].encode()).subject.rfc4514_string()
-    assert PEM.strip() in seen["files"]["SSL_CERT_FILE"]
-    assert seen["files"]["SSL_CERT_FILE"].count("BEGIN CERTIFICATE") > 1  # public roots remain for other destinations
+    node_certs = x509.load_pem_x509_certificates(seen["files"]["NODE_EXTRA_CA_CERTS"].encode())
+    assert {c.subject.rfc4514_string() for c in node_certs} == {"CN=Corp Internal Root", "CN=Second Internal Issuing CA"}
+    assert PEM.strip() in seen["files"]["SSL_CERT_FILE"] and PEM2.strip() in seen["files"]["SSL_CERT_FILE"]
+    assert seen["files"]["SSL_CERT_FILE"].count("BEGIN CERTIFICATE") > 2  # public roots remain for other destinations
     assert not Path(seen["env"]["SSL_CERT_FILE"]).exists() and not Path(seen["env"]["NODE_EXTRA_CA_CERTS"]).exists()
 
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/orig/node.pem")
     env = provider_plugins._env("claude_code")
-    assert env["NODE_EXTRA_CA_CERTS"] == "/orig/node.pem" and env["HTTPS_PROXY"] == "http://proxy.corp.example:8080"
+    assert env["NODE_EXTRA_CA_CERTS"] == str(inherited) and env["HTTPS_PROXY"] == "http://proxy.corp.example:8080"
     assert "ANTHROPIC_API_KEY" not in env

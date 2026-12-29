@@ -1979,10 +1979,18 @@ class Workflow:
                 run_outcome = "invalid_model_output"
             else:
                 run_outcome = "error"
+            error_code = str(getattr(exc, "code", "") or "")
+            error_stage = str(getattr(exc, "stage", "") or "")
+            http_status = getattr(exc, "status", None)
+            http_status = http_status if isinstance(http_status, int) else None
+            exit_code = getattr(exc, "exit_code", None)
+            exit_code = exit_code if isinstance(exit_code, int) else None
             run_data = {
                 "run_outcome": run_outcome, "steps": state["steps"], "warnings": state["warnings"] + [message],
                 "query_errors": state.get("query_errors") or [],
                 "prompt_version": PROMPT_VERSION, "provider_kind": provider["kind"],
+                "provider_id": provider.get("id"), "error_code": error_code, "error_stage": error_stage,
+                "http_status": http_status, "exit_code": exit_code,
             }
             try:
                 self.store.finish_run(rid, "failed", data=run_data, usage={
@@ -1990,11 +1998,15 @@ class Workflow:
                     "duration_ms": int((time.time() - started) * 1000), "model_calls": state["counters"]["model_calls"],
                     "tokens": state.get("token_totals") or {}, "token_calls": state.get("token_calls") or [],
                 }, error=message[:2000])
-                self._emit(rid, "run", "run_failed", f"Run failed: {message[:200]}", "failed", error=message)
+                self._emit(rid, "run", "run_failed", f"Run failed: {message[:200]}", "failed", error=message,
+                           data={"error_code": error_code, "error_stage": error_stage, "provider_id": provider.get("id"),
+                                 "run_outcome": run_outcome, "http_status": http_status, "exit_code": exit_code})
                 current = self.store.get_case(case_id)
                 if current:
                     current = self.store.update_case(case_id, data_patch={"last_run_outcome": run_outcome})
-                self._audit(actor, "workflow.run.failed", "case", case_id, {"run_id": rid, "run_outcome": run_outcome, "error": message[:500]})
+                self._audit(actor, "workflow.run.failed", "case", case_id, {"run_id": rid, "run_outcome": run_outcome, "error": message[:500],
+                                                                             "error_code": error_code, "error_stage": error_stage, "provider_id": provider.get("id"),
+                                                                             "outcome": "failed", "http_status": http_status, "exit_code": exit_code})
                 try:
                     from .notify import dispatch_event
                     dispatch_event(self.store, "run.failed", case=current, extra={"run_id": rid, "run_outcome": run_outcome, "error": message, "actor": actor})

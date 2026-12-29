@@ -162,8 +162,11 @@ def test_claude_code_completion_uses_safe_flags_stdin_and_clean_environment(tmp_
 
 
 def test_claude_code_accepts_gateway_model_ids_and_forwards_node_ca_env(tmp_path, monkeypatch):
+    from tests.test_tls_ca import _cert
     marker = tmp_path / "claude-model.json"
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/certs/falcon-root-ca.pem")
+    ca_file = tmp_path / "falcon-root-ca.pem"
+    ca_file.write_text(_cert("Falcon Root CA Proxy")[1], encoding="ascii")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca_file))
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.example:8080")
     for model in ("db-cld-opus-4-6", "claude-opus-4-6@20260101", "anthropic/claude-opus:4#preview"):
         marker.unlink(missing_ok=True)
@@ -172,7 +175,7 @@ def test_claude_code_accepts_gateway_model_ids_and_forwards_node_ca_env(tmp_path
         recorded = json.loads(marker.read_text())
         args = recorded["args"]
         assert args[args.index("--model") + 1] == model
-        assert recorded["env"]["NODE_EXTRA_CA_CERTS"] == "/etc/ssl/certs/falcon-root-ca.pem"
+        assert recorded["env"]["NODE_EXTRA_CA_CERTS"] == str(ca_file)
         assert recorded["env"]["HTTPS_PROXY"] == "http://proxy.corp.example:8080"
 
 

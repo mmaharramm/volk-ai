@@ -181,8 +181,11 @@
       payload.config = config;
     }
     try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
-    try { if (id) await Volk.api('/api/ti-providers/' + id, 'POST', payload); else await Volk.api('/api/ti-providers', 'POST', payload); Volk.closeDialog('tiDialog'); Volk.toast('Provider saved.', 'ok'); setTimeout(() => location.reload(), 450); }
-    catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
+    try {
+      const saved = id ? await Volk.api('/api/ti-providers/' + id, 'POST', payload) : await Volk.api('/api/ti-providers', 'POST', payload);
+      const warning = Volk.caWarning(saved);
+      Volk.closeDialog('tiDialog'); Volk.toast('Provider saved.' + warning, warning ? 'err' : 'ok'); setTimeout(() => location.reload(), warning ? 3500 : 450);
+    } catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
   });
 
   const lookupForm = document.getElementById('lookupForm'), wanted = new URLSearchParams(location.search).get('indicator');
