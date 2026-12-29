@@ -20,9 +20,12 @@ from . import tls
 
 PLUGIN_KINDS = ("claude_code", "opencode")
 DEFAULT_CLAUDE_MODEL = "sonnet"
+# Suggestions shown by the UI. The Claude Code CLI also accepts managed/gateway
+# model IDs (for example db-cld-opus-4-6); any non-empty printable model string is
+# passed through unchanged without shell expansion.
 CLAUDE_MODELS = ("sonnet", "opus", "haiku")
 
-_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/#\[\]-]{0,159}$")
+_MODEL_RE = re.compile(r"^[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,159}$")
 _SERVER_RE = re.compile(r"^https?://[^\s]+$")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _MAX_OUTPUT = 4 * 1024 * 1024

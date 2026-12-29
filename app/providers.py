@@ -26,7 +26,7 @@ PROVIDER_KINDS = {
     "claude_code": {
         "label": "Claude subscription (Claude Code login)", "needs_key": False, "default_model": "sonnet",
         "plugin": True, "destination_label": "Sign-in", "destination": "Subscription sign-in on this computer",
-        "help": "Uses Claude Code installed and signed in on this computer. Volk stores no API key or Claude login.",
+        "help": "Uses Claude Code installed and signed in on this computer. Volk stores no API key or Claude login. Enter sonnet, opus, haiku or a gateway/proxy model ID such as db-cld-opus-4-6; model IDs are passed to the CLI unchanged.",
     },
     "opencode": {
         "label": "OpenCode connections (subscription or local)", "needs_key": False, "default_model": "",
