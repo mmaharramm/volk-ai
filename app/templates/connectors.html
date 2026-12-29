@@ -166,8 +166,9 @@
     if (Object.keys(secret).length) payload.secret = secret;
     try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
     try {
-      if (id) await Volk.api('/api/connectors/' + id, 'POST', payload); else await Volk.api('/api/connectors', 'POST', payload);
-      Volk.closeDialog('connectorDialog'); Volk.toast('Data source saved.', 'ok'); setTimeout(() => location.reload(), 450);
+      const saved = id ? await Volk.api('/api/connectors/' + id, 'POST', payload) : await Volk.api('/api/connectors', 'POST', payload);
+      const warning = Volk.caWarning(saved);
+      Volk.closeDialog('connectorDialog'); Volk.toast('Data source saved.' + warning, warning ? 'err' : 'ok'); setTimeout(() => location.reload(), warning ? 3500 : 450);
     } catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
   });
 })();

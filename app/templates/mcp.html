@@ -188,8 +188,15 @@
     try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
     const submit = form.querySelector('button[type="submit"]'); submit.disabled = true; submit.textContent = 'Saving…';
     try {
-      if (id) { await Volk.api('/api/mcp-servers/' + id, 'POST', payload); Volk.closeDialog('mcpDialog'); Volk.toast('MCP server saved. Check the connection to load its tools again.', 'ok'); setTimeout(() => location.reload(), 500); }
-      else { const res = await Volk.api('/api/mcp-servers', 'POST', payload); Volk.closeDialog('mcpDialog'); Volk.toast(res.ok ? 'MCP server added; ' + res.tools + ' tool(s) discovered (all start denied).' : (res.error || 'Saved with discovery error.'), res.ok ? 'ok' : 'err'); setTimeout(() => location.reload(), 900); }
+      if (id) {
+        const saved = await Volk.api('/api/mcp-servers/' + id, 'POST', payload);
+        const warning = Volk.caWarning(saved);
+        Volk.closeDialog('mcpDialog'); Volk.toast('MCP server saved. Check the connection to load its tools again.' + warning, warning ? 'err' : 'ok'); setTimeout(() => location.reload(), warning ? 3500 : 500);
+      } else {
+        const res = await Volk.api('/api/mcp-servers', 'POST', payload);
+        const warning = Volk.caWarning(res);
+        Volk.closeDialog('mcpDialog'); Volk.toast((res.ok ? 'MCP server added; ' + res.tools + ' tool(s) discovered (all start denied).' : (res.error || 'Saved with discovery error.')) + warning, (res.ok && !warning) ? 'ok' : 'err'); setTimeout(() => location.reload(), warning ? 3500 : 900);
+      }
     } catch (err) { errEl.textContent = err.message; errEl.hidden = false; submit.disabled = false; submit.textContent = 'Save & discover tools'; }
   });
 })();

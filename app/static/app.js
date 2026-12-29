@@ -579,10 +579,24 @@
     const fileInput = form.querySelector('input[name="ca_cert_file"]');
     const clear = form.querySelector('input[name="clear_ca_cert"]');
     const out = {};
-    if (fileInput && fileInput.files && fileInput.files[0]) out.ca_cert = await window.Volk.fileBase64(fileInput);
-    if (clear && clear.checked) out.clear_ca_cert = true;
+    const hasFile = !!(fileInput && fileInput.files && fileInput.files[0]);
+    if (hasFile) out.ca_cert = await window.Volk.fileBase64(fileInput);
+    else if (clear && clear.checked) out.clear_ca_cert = true;
     return out;
   };
+  window.Volk.caWarning = function (res) {
+    const list = res && Array.isArray(res.ca_warnings) ? res.ca_warnings : [];
+    return list.length ? ' Certificate warning: ' + list.join(' ') : '';
+  };
+  document.addEventListener('change', (e) => {
+    const form = e.target && e.target.closest ? e.target.closest('form') : null;
+    if (!form) return;
+    if (e.target.name === 'ca_cert_file' && e.target.files && e.target.files.length) {
+      const clear = form.querySelector('input[name="clear_ca_cert"]'); if (clear) clear.checked = false;
+    } else if (e.target.name === 'clear_ca_cert' && e.target.checked) {
+      const file = form.querySelector('input[name="ca_cert_file"]'); if (file) file.value = '';
+    }
+  });
   window.Volk.words = words;
   window.Volk.stages = { plan: 'Plan', analyse: 'Analyse', follow_up: 'Follow-up searches', challenge: 'Challenge the result', report: 'Write report', ask: 'Answer a question', tell: 'Intake follow-up' };
   window.Volk.auditRow = function (e, withObject) {

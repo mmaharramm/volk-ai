@@ -65,7 +65,7 @@ from .notify import (
     validate_url as validate_notify_url,
 )
 from .policy import check_mcp_call, check_query, check_tool_name, policy_summary
-from .provider_plugins import PLUGIN_KINDS, probe_plugin
+from .provider_plugins import PLUGIN_KINDS, model_problem, probe_plugin
 from .providers import PROVIDER_KINDS, steps_in_outside, test_provider
 from .reports import assessment, build_report_payload, plain_title, render_markdown
 from .run_manager import RunConflict, RunLimitReached, RunManager
@@ -135,7 +135,7 @@ from .services import (
 )
 from .ti import TI_KINDS, TIError, TIProvider, TIPolicyError, supports_collections, test_ti_provider
 from .ti_policy import get_ti_policy_from_store, normalize_owned_domains, prepare_indicator
-from .tls import CACertError, normalise_ca_cert
+from .tls import CACertError, ca_warnings, normalise_ca_cert
 from .workflow import AI_PAUSED, ai_paused, no_model, Workflow, WorkflowError
 
 ROOT = Path(__file__).resolve().parent
@@ -216,10 +216,30 @@ def _ca_input(body: dict[str, Any]) -> tuple[str | None, str | None]:
     raw = body.get("ca_cert")
     if raw in (None, ""):
         return None, None
+    if body.get("clear_ca_cert"):
+        return None, "Choose either a new CA certificate or remove the stored one, not both."
     try:
         return normalise_ca_cert(raw), None
     except CACertError as exc:
         return None, str(exc)
+
+
+def _provider_model(kind: str, body: dict[str, Any], existing: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
+    """Resolve one model ID without silently cutting or normalising it."""
+    raw = body.get("model")
+    if raw is None or raw == "":
+        if existing is not None:
+            return str(existing.get("model") or ""), None
+        default = str(PROVIDER_KINDS.get(kind, {}).get("default_model") or "")
+        if kind == "opencode" or not default:
+            return None, "Model is required."
+        raw = default
+    if not isinstance(raw, str):
+        return None, "The model ID must be a string."
+    problem = model_problem(kind, raw)
+    if problem:
+        return None, problem
+    return raw, None
 
 
 def _refused(exc: ServiceError) -> JSONResponse:
@@ -232,7 +252,7 @@ def _clean_config(raw: Any, kind: str) -> dict[str, Any]:
         return {}
     out: dict[str, Any] = {}
     for k, v in raw.items():
-        if v is None:
+        if v is None or str(k).startswith("_"):
             continue
         out[str(k)[:64]] = v if isinstance(v, (bool, int, float)) else str(v)[:1000]
     return out
@@ -1445,13 +1465,21 @@ def create_app(store: Store | None = None) -> FastAPI:
         base_url = str(body.get("base_url") or "").strip()[:300] or None
         if kind == "claude_code":
             base_url = None
+        model, model_err = _provider_model(kind, body)
+        if model_err:
+            return _err(model_err, 400)
         ca_cert, ca_err = _ca_input(body)
         if ca_err:
             return _err(ca_err, 400)
         api_key = None if kind in PLUGIN_KINDS else (str(body.get("api_key") or "").strip() or None)
-        pid = store.add_provider({"name": name[:80], "kind": kind, "base_url": base_url, "model": str(body.get("model") or PROVIDER_KINDS[kind]["default_model"]).strip()[:120], "api_key": api_key, "ca_cert": ca_cert, "config": cfg, "is_default": bool(body.get("is_default")), "failover_enabled": bool(body.get("failover_enabled")), "failover_priority": fprio})
+        pid = store.add_provider({"name": name[:80], "kind": kind, "base_url": base_url, "model": model, "api_key": api_key, "ca_cert": ca_cert, "config": cfg, "is_default": bool(body.get("is_default")), "failover_enabled": bool(body.get("failover_enabled")), "failover_priority": fprio})
         store.audit(current_actor.get(), "provider.added", "provider", str(pid), {"name": name, "kind": kind, "failover_enabled": bool(body.get("failover_enabled")), "ca_cert": bool(ca_cert)})
-        return {"ok": True, "id": pid}
+        out = {"ok": True, "id": pid}
+        if ca_cert:
+            warnings = ca_warnings(ca_cert)
+            if warnings:
+                out["ca_warnings"] = warnings
+        return out
 
     @app.post("/api/providers/{provider_id}")
     async def api_update_provider(request: Request, provider_id: int):
@@ -1463,7 +1491,13 @@ def create_app(store: Store | None = None) -> FastAPI:
         kind = existing["kind"] if requested_kind in (None, "") else str(requested_kind)
         if kind not in PROVIDER_KINDS and kind != existing["kind"]:
             return _err("Unknown provider kind.")
-        patch: dict[str, Any] = {"name": str(body.get("name") or existing["name"])[:80], "kind": kind, "model": str(body.get("model") or existing.get("model") or PROVIDER_KINDS.get(kind, {}).get("default_model", ""))[:120], "config": _clean_config(body["config"] if isinstance(body.get("config"), dict) else existing.get("config") or {}, kind)}
+        model, model_err = _provider_model(kind, body, existing)
+        if model_err:
+            return _err(model_err, 400)
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
+        patch: dict[str, Any] = {"name": str(body.get("name") or existing["name"])[:80], "kind": kind, "model": model, "config": _clean_config(body["config"] if isinstance(body.get("config"), dict) else existing.get("config") or {}, kind)}
         if body.get("base_url") is not None:  # not sent means not changed. Without its address, a provider falls back to the one of the vendor
             patch["base_url"] = None if kind == "claude_code" else (str(body["base_url"]).strip()[:300] or None)
         if body.get("is_default") is not None:
@@ -1485,16 +1519,18 @@ def create_app(store: Store | None = None) -> FastAPI:
             if fprio < 0 or fprio > 1000:
                 return _err("failover_priority must be an integer between 0 and 1000.", 400)
             patch["failover_priority"] = fprio
-        ca_cert, ca_err = _ca_input(body)
-        if ca_err:
-            return _err(ca_err, 400)
         if ca_cert:
             patch["ca_cert"] = ca_cert
         if body.get("clear_ca_cert"):
             patch["clear_ca_cert"] = True
         store.update_provider(provider_id, patch)
         store.audit(current_actor.get(), "provider.updated", "provider", str(provider_id), {"name": patch["name"], "kind": kind, "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
-        return {"ok": True}
+        out = {"ok": True}
+        if ca_cert:
+            warnings = ca_warnings(ca_cert)
+            if warnings:
+                out["ca_warnings"] = warnings
+        return out
 
     @app.post("/api/providers/{provider_id}/test")
     def api_test_provider(provider_id: int):
@@ -1505,10 +1541,24 @@ def create_app(store: Store | None = None) -> FastAPI:
         started = _time.time()
         res = test_provider(cfg)
         latency_ms = int((_time.time() - started) * 1000)
-        store.set_provider_health(provider_id, ok=bool(res.get("ok")), error=str(res.get("message") or "") if not res.get("ok") else None, latency_ms=latency_ms)
+        ok = bool(res.get("ok"))
+        message = str(res.get("message") or "")[:300]
+        code = str(res.get("error_code") or res.get("code") or "")[:80]
+        stage = str(res.get("stage") or "test")[:80]
+        http_status = res.get("http_status") if isinstance(res.get("http_status"), int) else None
+        exit_code = res.get("exit_code") if isinstance(res.get("exit_code"), int) else None
+        store.set_provider_health(provider_id, ok=ok, error=message if not ok else None, latency_ms=latency_ms)
         res["latency_ms"] = latency_ms
         res["health"] = (store.get_provider(provider_id) or {}).get("health")
-        store.audit(current_actor.get(), "provider.tested", "provider", str(provider_id), {"ok": res.get("ok"), "message": str(res.get("message") or "")[:300], "latency_ms": latency_ms})
+        res["error_code"] = code
+        res["stage"] = stage
+        res["http_status"] = http_status
+        res["exit_code"] = exit_code
+        store.audit(current_actor.get(), "provider.tested", "provider", str(provider_id), {
+            "ok": ok, "outcome": "ok" if ok else "failed", "provider_id": provider_id, "stage": stage,
+            "error_code": code, "http_status": http_status, "exit_code": exit_code,
+            "message": message, "latency_ms": latency_ms,
+        })
         return res
 
     @app.delete("/api/providers/{provider_id}")
@@ -1547,7 +1597,12 @@ def create_app(store: Store | None = None) -> FastAPI:
             return _err(ca_err, 400)
         cid = store.add_connector({"name": name[:80], "kind": kind, "config": config, "secret": secret or None, "ca_cert": ca_cert, "enabled": bool(body.get("enabled", True))})
         store.audit(current_actor.get(), "connector.added", "connector", str(cid), {"name": name, "kind": kind, "ca_cert": bool(ca_cert)})
-        return {"ok": True, "id": cid}
+        out = {"ok": True, "id": cid}
+        if ca_cert:
+            warnings = ca_warnings(ca_cert)
+            if warnings:
+                out["ca_warnings"] = warnings
+        return out
 
     @app.post("/api/connectors/{connector_id}")
     async def api_update_connector(request: Request, connector_id: int):
@@ -1593,7 +1648,12 @@ def create_app(store: Store | None = None) -> FastAPI:
         # read_only cannot be changed: store.update_connector always forces read_only=1.
         store.update_connector(connector_id, patch)
         store.audit(current_actor.get(), "connector.updated", "connector", str(connector_id), {"name": patch["name"], "kind": kind, "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
-        return {"ok": True}
+        out = {"ok": True}
+        if ca_cert:
+            warnings = ca_warnings(ca_cert)
+            if warnings:
+                out["ca_warnings"] = warnings
+        return out
 
     @app.post("/api/connectors/{connector_id}/test")
     def api_test_connector(connector_id: int):
@@ -1663,7 +1723,12 @@ def create_app(store: Store | None = None) -> FastAPI:
                                      "username": username, "password": password, "headers": headers or {}, "ca_cert": ca_cert, "config": config,
                                      "enabled": bool(body.get("enabled", True))})
         store.audit(current_actor.get(), "ti_provider.added", "ti_provider", str(tid), {"name": name, "kind": kind, "ca_cert": bool(ca_cert)})
-        return {"ok": True, "id": tid}
+        out = {"ok": True, "id": tid}
+        if ca_cert:
+            warnings = ca_warnings(ca_cert)
+            if warnings:
+                out["ca_warnings"] = warnings
+        return out
 
     @app.post("/api/ti-providers/{ti_id}")
     async def api_update_ti(request: Request, ti_id: int):
@@ -1713,7 +1778,12 @@ def create_app(store: Store | None = None) -> FastAPI:
             patch["clear_ca_cert"] = True
         store.update_ti_provider(ti_id, patch)
         store.audit(current_actor.get(), "ti_provider.updated", "ti_provider", str(ti_id), {"name": patch["name"], "kind": kind, "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
-        return {"ok": True}
+        out = {"ok": True}
+        if ca_cert:
+            warnings = ca_warnings(ca_cert)
+            if warnings:
+                out["ca_warnings"] = warnings
+        return out
 
     @app.post("/api/ti-providers/{ti_id}/test")
     def api_test_ti(ti_id: int):
@@ -1825,9 +1895,16 @@ def create_app(store: Store | None = None) -> FastAPI:
             store.set_mcp_status(sid, "error", str(exc)[:500])
             err = str(exc)
         store.audit(current_actor.get(), "mcp_server.added", "mcp_server", str(sid), {"name": name, "transport": transport, "error": err, "ca_cert": bool(ca_cert)})
+        warnings = ca_warnings(ca_cert) if ca_cert else []
         if err:
-            return {"ok": False, "id": sid, "error": f"Server saved, but tool discovery failed: {err}"}
-        return {"ok": True, "id": sid, "tools": len(store.list_mcp_tools(server_id=sid))}
+            out = {"ok": False, "id": sid, "error": f"Server saved, but tool discovery failed: {err}"}
+            if warnings:
+                out["ca_warnings"] = warnings
+            return out
+        out = {"ok": True, "id": sid, "tools": len(store.list_mcp_tools(server_id=sid))}
+        if warnings:
+            out["ca_warnings"] = warnings
+        return out
 
     @app.post("/api/mcp-servers/{server_id}")
     async def api_update_mcp(request: Request, server_id: int):
@@ -1861,7 +1938,12 @@ def create_app(store: Store | None = None) -> FastAPI:
             patch["clear_ca_cert"] = True
         store.update_mcp_server(server_id, patch)
         store.audit(current_actor.get(), "mcp_server.updated", "mcp_server", str(server_id), {"name": patch["name"], "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
-        return {"ok": True}
+        out = {"ok": True}
+        if ca_cert:
+            warnings = ca_warnings(ca_cert)
+            if warnings:
+                out["ca_warnings"] = warnings
+        return out
 
     @app.delete("/api/mcp-servers/{server_id}")
     def api_delete_mcp(server_id: int):
