@@ -16,6 +16,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from . import tls
 from .iocs import classify_indicator, defang, refang
 from .json_fields import as_bool, as_int, as_string_list, clip_data, dig, parse_headers
 from .ti_policy import TIError, TIPolicyError, normalize_owned_domains, prepare_indicator
@@ -446,6 +447,7 @@ class TIProvider:
         self.name = cfg.get("name") or cfg["kind"]
         self.config = cfg.get("config") or {}
         self.api_key = cfg.get("api_key") or ""
+        self.ca_cert = cfg.get("ca_cert") or ""
         self.username = cfg.get("username") or ""
         self.password = cfg.get("password") or ""
         self.extra_headers = cfg.get("headers") if isinstance(cfg.get("headers"), dict) else {}
@@ -466,6 +468,9 @@ class TIProvider:
         if allow_auto_domains is None:
             allow_auto_domains = cfg.get("_ti_auto_domains", cfg.get("ti_auto_domains", False))
         self.allow_auto_domains = bool(allow_auto_domains)
+
+    def _verify(self) -> Any:
+        return tls.verify_for(self.ca_cert, verify_tls=as_bool(self.config.get("verify_tls"), default=True))
 
     def _headers(self) -> dict[str, str]:
         headers = {"accept": "application/json", "x-apikey": self.api_key}
@@ -532,7 +537,7 @@ class TIProvider:
         query_param = str(self.config.get("query_param") if self.config.get("query_param") is not None else "indicator").strip()
         type_param = str(self.config.get("type_param") if self.config.get("type_param") is not None else "type").strip()
         timeout = _cfg_timeout(self.config, self.timeout or 30)
-        verify = as_bool(self.config.get("verify_tls"), default=True)
+        verify = self._verify()
         body: dict[str, Any] | None = None
         if method == "GET":
             if query_param and not has_indicator:
@@ -689,7 +694,7 @@ class TIProvider:
             target[lp[:80]] = max(1, min(int(limit or 10), 50))
         self._custom_auth(headers, params, target if method == "POST" else None)
         timeout = _cfg_timeout(self.config, self.timeout or 30)
-        verify = as_bool(self.config.get("verify_tls"), default=True)
+        verify = self._verify()
         try:
             if method == "GET":
                 resp = httpx.get(base + path, params=target or None, headers=headers, timeout=timeout, verify=verify)
@@ -741,7 +746,7 @@ class TIProvider:
         path, ident = _type_to_path(itype, ind)
         url = f"{self.base_url}/{path}/{ident}"
         try:
-            resp = httpx.get(url, headers=self._headers(), timeout=self.timeout)
+            resp = httpx.get(url, headers=self._headers(), timeout=self.timeout, verify=self._verify())
         except httpx.HTTPError as exc:
             raise TIError(f"{self.name} request failed: {exc}") from exc
         if resp.status_code == 404:
@@ -774,7 +779,7 @@ class TIProvider:
         if ":" not in q and not any(op in q for op in (" AND ", " OR ")):
             q = f"{q} AND entity:collection AND (collection_type:threat-actor OR collection_type:report OR collection_type:malware-family OR collection_type:campaign)"
         try:
-            resp = httpx.get(url, params={"query": q, "limit": limit}, headers=self._headers(), timeout=self.timeout)
+            resp = httpx.get(url, params={"query": q, "limit": limit}, headers=self._headers(), timeout=self.timeout, verify=self._verify())
         except httpx.HTTPError as exc:
             raise TIError(f"{self.name} collection search failed: {exc}") from exc
         if resp.status_code >= 400:

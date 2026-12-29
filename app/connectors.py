@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 import httpx
 
+from . import tls
 from .config import settings
 from .json_fields import as_bool, as_int, dig, parse_headers
 from .query_shape import Shape
@@ -369,7 +370,11 @@ class BaseConnector:
         self.cfg = cfg
         self.config = cfg.get("config") or {}
         self.secret = cfg.get("secret") or {}
+        self.ca_cert = cfg.get("ca_cert") or ""
         self.name = cfg.get("name") or cfg.get("kind")
+
+    def _verify(self) -> Any:
+        return tls.verify_for(self.ca_cert, verify_tls=as_bool(self.config.get("verify_tls"), default=True))
 
     def test(self) -> dict[str, Any]:
         raise NotImplementedError
@@ -415,7 +420,7 @@ class CrowdStrikeNGSIEMConnector(BaseConnector):
         data = _call(
             "POST", f"{self._base()}/oauth2/token", "CrowdStrike sign-in", timeout=30,
             data={"client_id": cid, "client_secret": secret}, headers={"content-type": "application/x-www-form-urlencoded"},
-            hint="(check the client ID, the secret and the cloud region in the base URL)",
+            verify=self._verify(), hint="(check the client ID, the secret and the cloud region in the base URL)",
         )
         token = data.get("access_token")
         if not token:
@@ -451,7 +456,7 @@ class CrowdStrikeNGSIEMConnector(BaseConnector):
         headers = {"authorization": f"Bearer {token}", "content-type": "application/json", "accept": "application/json"}
         body = {"queryString": query, "start": start_ms, "end": end_ms, "isLive": False, "timeZone": "UTC"}
         job = _call("POST", f"{base}/humio/api/v1/repositories/{repo}/queryjobs", "CrowdStrike NG-SIEM", json=body, headers=headers, timeout=60,
-                    hint="(check the NGSIEM: READ and NGSIEM: WRITE scopes and the repository name)")
+                    verify=self._verify(), hint="(check the NGSIEM: READ and NGSIEM: WRITE scopes and the repository name)")
         job_id = job.get("id") or job.get("queryId") or job.get("jobId")
         if not job_id:
             raise ConnectorError(f"NG-SIEM did not return a query job id: {str(job)[:300]}")
@@ -464,7 +469,7 @@ class CrowdStrikeNGSIEMConnector(BaseConnector):
             while time.time() < deadline:
                 data = _call(
                     "GET", f"{base}/humio/api/v1/repositories/{repo}/queryjobs/{job_id}", "CrowdStrike NG-SIEM",
-                    params={"paginationLimit": cap, "paginationOffset": 0}, headers=headers, timeout=60,
+                    params={"paginationLimit": cap, "paginationOffset": 0}, headers=headers, timeout=60, verify=self._verify(),
                 )
                 meta = data.get("metaData") or meta
                 if data.get("cancelled"):
@@ -483,7 +488,7 @@ class CrowdStrikeNGSIEMConnector(BaseConnector):
             if not done:
                 # Nobody will read this search any more. Left alone it keeps using query quota.
                 try:
-                    httpx.delete(f"{base}/humio/api/v1/repositories/{repo}/queryjobs/{job_id}", headers=headers, timeout=10)
+                    httpx.delete(f"{base}/humio/api/v1/repositories/{repo}/queryjobs/{job_id}", headers=headers, timeout=10, verify=self._verify())
                 except httpx.HTTPError:
                     pass
         rows = events[:cap]
@@ -602,7 +607,7 @@ class DefenderConnector(BaseConnector):
                 "client_id": cid, "client_secret": secret, "grant_type": "client_credentials",
                 "scope": "https://graph.microsoft.com/.default",
             },
-            headers={"content-type": "application/x-www-form-urlencoded"},
+            headers={"content-type": "application/x-www-form-urlencoded"}, verify=self._verify(),
         )
         token = data.get("access_token")
         if not token:
@@ -640,6 +645,7 @@ class DefenderConnector(BaseConnector):
         body = {"Query": query, "Timespan": timespan}
         headers = {"authorization": f"Bearer {token}", "content-type": "application/json", "accept": "application/json"}
         data = _call("POST", f"{self._graph()}/security/runHuntingQuery", "Defender", json=body, headers=headers, timeout=200,
+                     verify=self._verify(),
                      hint="(the app needs the ThreatHunting.Read.All application permission with admin consent; a 400 usually means an error in the KQL)")
         rows = data.get("results", data.get("Results"))
         if not isinstance(rows, list):
@@ -726,10 +732,6 @@ class ElasticConnector(BaseConnector):
             raw = f"{self.secret['username']}:{self.secret['password']}".encode()
             headers["authorization"] = "Basic " + base64.b64encode(raw).decode()
         return headers
-
-    def _verify(self) -> bool:
-        v = self.config.get("verify_tls", True)
-        return str(v).lower() not in ("false", "0", "no")
 
     def test(self) -> dict[str, Any]:
         """Search the configured index; restricted API keys often cannot read the cluster address itself."""
@@ -892,9 +894,6 @@ class SplunkConnector(BaseConnector):
 
     def _base(self) -> str:
         return (self.config.get("base_url") or "https://localhost:8089").strip().rstrip("/")
-
-    def _verify(self) -> bool:
-        return as_bool(self.config.get("verify_tls"), default=True)
 
     def _headers(self) -> dict[str, str]:
         headers = {"accept": "application/json"}
@@ -1086,7 +1085,7 @@ class SentinelConnector(BaseConnector):
         data = _call(
             "POST", f"{self._authority()}/{tenant}/oauth2/v2.0/token", "Microsoft sign-in", timeout=30,
             data={"client_id": cid, "client_secret": secret, "grant_type": "client_credentials", "scope": "https://api.loganalytics.io/.default"},
-            headers={"content-type": "application/x-www-form-urlencoded"},
+            headers={"content-type": "application/x-www-form-urlencoded"}, verify=self._verify(),
         )
         token = data.get("access_token")
         if not token:
@@ -1126,7 +1125,8 @@ class SentinelConnector(BaseConnector):
         headers = {"authorization": f"Bearer {token}", "content-type": "application/json", "accept": "application/json"}
         data = _call(
             "POST", f"{self._api()}/workspaces/{quote(workspace, safe='')}/query", "Sentinel", json={"query": query, "timespan": timespan},
-            headers=headers, timeout=timeout, hint="(check the workspace ID, Log Analytics Query API permission and KQL syntax)",
+            headers=headers, timeout=timeout, verify=self._verify(),
+            hint="(check the workspace ID, Log Analytics Query API permission and KQL syntax)",
         )
         tables = data.get("tables")
         if not isinstance(tables, list) or not tables:
@@ -1176,9 +1176,6 @@ class QRadarConnector(BaseConnector):
 
     def _base(self) -> str:
         return (self.config.get("base_url") or "https://qradar.example.com/api").strip().rstrip("/")
-
-    def _verify(self) -> bool:
-        return as_bool(self.config.get("verify_tls"), default=True)
 
     def _headers(self) -> dict[str, str]:
         token = str(self.secret.get("api_key") or "").strip()
@@ -1279,9 +1276,6 @@ class CustomHTTPConnector(BaseConnector):
         super().__init__(cfg)
         chosen = str(self.config.get("query_language") or "custom_query").strip()[:60]
         self.query_language = chosen or "custom_query"
-
-    def _verify(self) -> bool:
-        return as_bool(self.config.get("verify_tls"), default=True)
 
     def _headers(self, *, json_body: bool = False, params: dict[str, Any] | None = None,
                  body: dict[str, Any] | None = None) -> dict[str, str]:

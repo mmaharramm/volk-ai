@@ -161,6 +161,21 @@ def test_claude_code_completion_uses_safe_flags_stdin_and_clean_environment(tmp_
     assert env.get("HOME") and env.get("PATH")
 
 
+def test_claude_code_accepts_gateway_model_ids_and_forwards_node_ca_env(tmp_path, monkeypatch):
+    marker = tmp_path / "claude-model.json"
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/certs/falcon-root-ca.pem")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.example:8080")
+    for model in ("db-cld-opus-4-6", "claude-opus-4-6@20260101", "anthropic/claude-opus:4#preview"):
+        marker.unlink(missing_ok=True)
+        cfg = _claude_cfg(tmp_path, marker=marker, model=model)
+        assert LLMProvider(cfg).complete("SYS", "USER").text == '{"ok": true}'
+        recorded = json.loads(marker.read_text())
+        args = recorded["args"]
+        assert args[args.index("--model") + 1] == model
+        assert recorded["env"]["NODE_EXTRA_CA_CERTS"] == "/etc/ssl/certs/falcon-root-ca.pem"
+        assert recorded["env"]["HTTPS_PROXY"] == "http://proxy.corp.example:8080"
+
+
 @pytest.mark.parametrize("mode,words", [
     ("limit", ["usage limit", "weekly limit"]),
     ("login", ["not signed in", "claude auth login"]),
@@ -341,7 +356,7 @@ def test_provider_plugins_endpoint_and_provider_test_use_the_cli(csrf_client, st
     page = csrf_client.get("/providers").text
     assert "Claude subscription (Claude Code login)" in page and "OpenCode connections (subscription or local)" in page
     assert 'id="pluginStatus"' in page and 'id="pluginStatus" role="status" hidden' in page
-    assert "Program path" in page
+    assert "Program path" in page and 'id="modelHint"' in page and "db-cld-opus-4-6" in page
     empty = TestClient(create_app(Store(tmp_path / "empty-providers.db"))).get("/providers").text
     assert "subscription sign-in you already use" in empty
 

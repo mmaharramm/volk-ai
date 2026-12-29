@@ -45,6 +45,7 @@
       {% if kind_meta.get('destination') %}<div><span>{{ kind_meta.get('destination_label', 'Uses') }}</span><code>{{ kind_meta.destination }}{% if p.base_url %} at {{ p.base_url }}{% endif %}</code></div>
       {% elif p.base_url or HOSTS.get(p.kind) %}<div><span>Sends data to</span><code>{{ p.base_url or HOSTS[p.kind] }}</code></div>{% endif %}
       {% if p.has_api_key %}<div><span>API key</span><code>{{ p.api_key_masked }}</code></div>{% endif %}
+      <div><span>Internal CA</span><span>{{ 'Configured (encrypted)' if p.has_ca_cert else 'Not set' }}</span></div>
       <div><span>Last 30 days</span><span data-used="{{ p.name }}">Loading…</span></div>
     </div>
     {% if may.models %}
@@ -69,10 +70,12 @@
       <div class="stack" data-rest hidden>
       <div class="field-grid">
         <label class="field"><span>Display name</span><input name="name" required placeholder="e.g. Model on our server" maxlength="80"></label>
-        <label class="field"><span>Model</span><input name="model" list="pluginModelList" placeholder="Name of the model"></label>
+        <label class="field"><span>Model</span><input name="model" list="pluginModelList" placeholder="Name of the model"><small id="modelHint"></small></label>
         <label class="field span-2" id="cliPathField" hidden><span>Program path <small>(optional)</small></span><input name="cli_path" placeholder="Leave blank to use the command on PATH"><small id="cliPathHint"></small></label>
         <label class="field" id="baseUrlField"><span id="baseUrlLabel">Base URL <small>(optional)</small></span><input name="base_url" placeholder="Leave blank for the maker's public address"><small id="baseUrlHint"></small></label>
         <label class="field span-2" id="apiKeyField"><span>API key <small id="apiKeyHint">(stored encrypted; leave blank when editing to keep existing key)</small></span><input name="api_key" type="password" autocomplete="new-password" placeholder="Paste API key — never shown again"></label>
+        <label class="field span-2"><span>Internal CA certificate <small>(optional; .cer, .crt or .pem; encrypted)</small></span><input name="ca_cert_file" type="file" accept=".cer,.crt,.pem,application/x-x509-ca-cert,application/pkix-cert,application/pem-certificate-chain"><small id="providerCaState"></small></label>
+        <label class="check-line span-2" id="providerClearCaLine" hidden><input type="checkbox" name="clear_ca_cert"> <span>Remove stored CA certificate</span></label>
         <label class="field"><span>Timeout (seconds)</span><input name="timeout_seconds" type="number" min="10" max="600" value="300"></label>
         <label class="field" id="temperatureField"><span>Temperature <small id="tempHint"></small></span><input name="temperature" type="number" min="0" max="1" step="0.05" value="0.1"></label>
         <datalist id="pluginModelList"></datalist>
@@ -153,7 +156,7 @@
         return option;
       }));
       let text = state.message || (state.ready ? 'Ready.' : 'Not ready.');
-      if (models.length) text += ' Models: ' + models.slice(0, 12).join(', ') + (models.length > 12 ? ', and ' + (models.length - 12) + ' more' : '') + '.';
+      if (models.length) text += ' Suggested values: ' + models.slice(0, 12).join(', ') + (models.length > 12 ? ', and ' + (models.length - 12) + ' more' : '') + '. You can also enter a gateway or proxy model ID.';
       pluginStatus.textContent = text;
     }).catch(() => {
       if (seq !== pluginSeq) return;
@@ -178,8 +181,11 @@
       baseUrlLabel.innerHTML = 'Base URL <small>(optional)</small>';
       form.elements.base_url.placeholder = "Leave blank for the maker's public address";
     }
-    form.elements.model.placeholder = kindSel.value === 'claude_code' ? 'sonnet, opus or haiku'
+    form.elements.model.placeholder = kindSel.value === 'claude_code' ? 'sonnet, opus, haiku or gateway model ID'
       : (kindSel.value === 'opencode' ? 'provider/model from opencode models' : 'Name of the model');
+    document.getElementById('modelHint').textContent = kindSel.value === 'claude_code'
+      ? 'Aliases are suggestions only. Managed or gateway model IDs such as db-cld-opus-4-6 are passed unchanged to the selected CLI.'
+      : (kindSel.value === 'opencode' ? 'Use provider/model as listed by opencode models.' : '');
     document.getElementById('cliPathHint').textContent = kindSel.value === 'claude_code'
       ? 'Command name or path for the selected provider. Leave blank to use its default command on PATH.'
       : (kindSel.value === 'opencode' ? 'Command name or path for OpenCode. Leave blank to use opencode on PATH.' : '');
@@ -218,9 +224,13 @@
       form.querySelector('[name="temperature"]').value = ((p.config || {}).temperature !== undefined ? p.config.temperature : 0.1);
       form.querySelector('[name="is_default"]').checked = !!p.is_default;
       fallback.checked = !!p.failover_enabled;
+      document.getElementById('providerCaState').textContent = p.has_ca_cert ? 'A CA certificate is stored encrypted. Choose a new file to replace it.' : 'Use this for an internal gateway or TLS proxy signed by your organisation.';
+      document.getElementById('providerClearCaLine').hidden = !p.has_ca_cert;
     } else {
       kindSel.value = '';
       form.querySelector('[name="is_default"]').checked = !data.length;
+      document.getElementById('providerCaState').textContent = 'Use this for an internal gateway or TLS proxy signed by your organisation.';
+      document.getElementById('providerClearCaLine').hidden = true;
     }
     syncKind(); syncFallback();
     window.Volk.openDialog('providerDialog');
@@ -258,6 +268,7 @@
       is_default: fd.get('is_default') === 'on', failover_enabled: fallback.checked, config
     };
     if (fd.get('api_key') && !plugin) payload.api_key = fd.get('api_key');
+    try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
     try {
       if (id) await Volk.api('/api/providers/' + id, 'POST', payload); else await Volk.api('/api/providers', 'POST', payload);
       Volk.closeDialog('providerDialog'); Volk.toast('Model saved.', 'ok'); setTimeout(() => location.reload(), 450);

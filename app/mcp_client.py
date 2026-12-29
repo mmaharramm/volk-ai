@@ -25,6 +25,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from . import tls
 from .security import hash_value
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -260,7 +261,8 @@ class HttpMCPClient(_BaseClient):
         }
         self.session_id: str | None = None
         self._initialized = False
-        self._client = httpx.Client(headers=self.headers, timeout=self.timeout)
+        self._verify = tls.verify_for(cfg.get("ca_cert"))
+        self._client = httpx.Client(headers=self.headers, timeout=self.timeout, verify=self._verify)
 
     def initialize(self) -> dict[str, Any]:
         result = super().initialize()
@@ -334,8 +336,9 @@ class SSEMCPClient(_BaseClient):
         extra = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
         self.stream_headers = {"accept": "text/event-stream", **extra}
         self.post_headers = {"content-type": "application/json", "accept": "application/json, text/event-stream", **extra}
-        self._stream_client = httpx.Client(timeout=httpx.Timeout(self.timeout, read=None))
-        self._post_client = httpx.Client(timeout=self.timeout)
+        self._verify = tls.verify_for(cfg.get("ca_cert"))
+        self._stream_client = httpx.Client(timeout=httpx.Timeout(self.timeout, read=None), verify=self._verify)
+        self._post_client = httpx.Client(timeout=self.timeout, verify=self._verify)
         self._cond = threading.Condition()
         self._endpoint = ""
         self._responses: dict[Any, dict[str, Any]] = {}

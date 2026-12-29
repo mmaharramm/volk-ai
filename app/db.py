@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS providers (
     base_url TEXT,
     model TEXT,
     api_key_enc TEXT,
+    ca_cert_enc TEXT,
     config_json TEXT NOT NULL DEFAULT '{}',
     is_default INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -72,6 +73,7 @@ CREATE TABLE IF NOT EXISTS connectors (
     kind TEXT NOT NULL,
     config_json TEXT NOT NULL DEFAULT '{}',
     secret_enc TEXT,
+    ca_cert_enc TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
     read_only INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'unverified',
@@ -89,6 +91,7 @@ CREATE TABLE IF NOT EXISTS ti_providers (
     username_enc TEXT,
     password_enc TEXT,
     headers_enc TEXT,
+    ca_cert_enc TEXT,
     config_json TEXT NOT NULL DEFAULT '{}',
     enabled INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'unverified',
@@ -107,6 +110,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     url TEXT,
     env_enc TEXT,
     headers_enc TEXT,
+    ca_cert_enc TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'unverified',
     last_error TEXT,
@@ -527,11 +531,15 @@ def _row_to_provider(row: sqlite3.Row, include_secret: bool = False, box: Secret
     d = dict(row)
     d["config"] = json.loads(d.pop("config_json") or "{}")
     enc = d.pop("api_key_enc", None)
+    ca_enc = d.pop("ca_cert_enc", None)
     key = box.decrypt(enc)
+    ca_cert = box.decrypt(ca_enc)
     d["has_api_key"] = bool(key)
     d["api_key_masked"] = box.mask(key)
+    d["has_ca_cert"] = bool(ca_cert)
     if include_secret:
         d["api_key"] = key
+        d["ca_cert"] = ca_cert or ""
     d["is_default"] = bool(d["is_default"])
     d["failover_enabled"] = bool(d.get("failover_enabled") or 0)
     d["failover_priority"] = int(d.get("failover_priority") if d.get("failover_priority") is not None else 100)
@@ -553,19 +561,23 @@ def _row_to_connector(row: sqlite3.Row, include_secret: bool = False, box: Secre
     d = dict(row)
     d["config"] = json.loads(d.pop("config_json") or "{}")
     enc = d.pop("secret_enc", None)
+    ca_enc = d.pop("ca_cert_enc", None)
     secret = box.decrypt_json(enc, default={}) or {}
     if not isinstance(secret, dict):
         secret = {}
     legacy_headers = d["config"].pop("headers_json", None)
     if legacy_headers and not secret.get("headers_json"):
         secret["headers_json"] = legacy_headers if isinstance(legacy_headers, str) else json.dumps(legacy_headers)
+    ca_cert = box.decrypt(ca_enc)
     d["has_secret"] = bool(secret)
+    d["has_ca_cert"] = bool(ca_cert)
     d["enabled"] = bool(d["enabled"])
     d["read_only"] = bool(d["read_only"])
     # The planner is told this. Without it, a model may write CrowdStrike queries for Defender.
     d["query_language"] = (d["config"].get("query_language") if d["kind"] == "custom_http" else "") or CONNECTOR_KINDS.get(d["kind"], {}).get("query_language", "")
     if include_secret:
         d["secret"] = secret
+        d["ca_cert"] = ca_cert or ""
     return d
 
 
@@ -574,14 +586,18 @@ def _row_to_mcp(row: sqlite3.Row, include_secret: bool = False, box: SecretBox =
     d["args"] = json.loads(d.pop("args_json") or "[]")
     env_enc = d.pop("env_enc", None)
     headers_enc = d.pop("headers_enc", None)
+    ca_enc = d.pop("ca_cert_enc", None)
     env = box.decrypt_json(env_enc, default={}) or {}
     headers = box.decrypt_json(headers_enc, default={}) or {}
+    ca_cert = box.decrypt(ca_enc)
     d["has_env"] = bool(env)
     d["has_headers"] = bool(headers)
+    d["has_ca_cert"] = bool(ca_cert)
     d["enabled"] = bool(d["enabled"])
     if include_secret:
         d["env"] = env
         d["headers"] = headers
+        d["ca_cert"] = ca_cert or ""
     return d
 
 
@@ -592,9 +608,11 @@ def _row_to_ti(row: sqlite3.Row, include_secret: bool = False, box: SecretBox = 
     username_enc = d.pop("username_enc", None)
     password_enc = d.pop("password_enc", None)
     headers_enc = d.pop("headers_enc", None)
+    ca_enc = d.pop("ca_cert_enc", None)
     key = box.decrypt(enc)
     username = box.decrypt(username_enc)
     password = box.decrypt(password_enc)
+    ca_cert = box.decrypt(ca_enc)
     d["has_api_key"] = bool(key)
     d["api_key_masked"] = box.mask(key)
     d["has_basic_auth"] = bool(username or password)
@@ -609,12 +627,14 @@ def _row_to_ti(row: sqlite3.Row, include_secret: bool = False, box: SecretBox = 
         except ValueError:
             headers = {}
     d["has_headers"] = bool(raw_headers)
+    d["has_ca_cert"] = bool(ca_cert)
     d["enabled"] = bool(d["enabled"])
     if include_secret:
         d["api_key"] = key
         d["username"] = username
         d["password"] = password
         d["headers"] = headers
+        d["ca_cert"] = ca_cert or ""
     return d
 
 _SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -914,6 +934,10 @@ class Store:
             self._ensure_column(conn, "providers", "last_error_at", "TEXT")
             self._ensure_column(conn, "providers", "last_error", "TEXT")
             self._ensure_column(conn, "providers", "last_latency_ms", "INTEGER")
+            self._ensure_column(conn, "providers", "ca_cert_enc", "TEXT")
+            self._ensure_column(conn, "connectors", "ca_cert_enc", "TEXT")
+            self._ensure_column(conn, "ti_providers", "ca_cert_enc", "TEXT")
+            self._ensure_column(conn, "mcp_servers", "ca_cert_enc", "TEXT")
             self._ensure_column(conn, "ti_providers", "headers_enc", "TEXT")
             self._ensure_column(conn, "ti_providers", "username_enc", "TEXT")
             self._ensure_column(conn, "ti_providers", "password_enc", "TEXT")
@@ -1296,12 +1320,13 @@ class Store:
             if is_default:
                 conn.execute("UPDATE providers SET is_default = 0")
             cur = conn.execute(
-                """INSERT INTO providers(name, kind, base_url, model, api_key_enc, config_json, is_default,
+                """INSERT INTO providers(name, kind, base_url, model, api_key_enc, ca_cert_enc, config_json, is_default,
                        failover_enabled, failover_priority, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     data["name"], data["kind"], data.get("base_url") or None, data.get("model") or None,
                     self.box.encrypt(api_key) if api_key else None,
+                    self.box.encrypt(data.get("ca_cert")) if data.get("ca_cert") else None,
                     json.dumps(data.get("config") or {}), is_default,
                     1 if data.get("failover_enabled") else 0,
                     int(data.get("failover_priority") if data.get("failover_priority") is not None else 100),
@@ -1323,6 +1348,11 @@ class Store:
         if data.get("clear_api_key"):
             enc = None
         cfg = data.get("config", existing.get("config") or {})
+        ca_enc = self.box.encrypt(existing.get("ca_cert")) if existing.get("ca_cert") else None
+        if data.get("ca_cert") not in (None, ""):
+            ca_enc = self.box.encrypt(data["ca_cert"])
+        if data.get("clear_ca_cert"):
+            ca_enc = None
         failover_enabled = 1 if data.get("failover_enabled", existing.get("failover_enabled")) else 0
         try:
             failover_priority = int(data.get("failover_priority", existing.get("failover_priority")) if data.get("failover_priority", existing.get("failover_priority")) is not None else 100)
@@ -1332,17 +1362,17 @@ class Store:
             if is_default:
                 conn.execute("UPDATE providers SET is_default = 0")
             conn.execute(
-                """UPDATE providers SET name=?, kind=?, base_url=?, model=?, api_key_enc=?, config_json=?, is_default=?,
+                """UPDATE providers SET name=?, kind=?, base_url=?, model=?, api_key_enc=?, ca_cert_enc=?, config_json=?, is_default=?,
                        failover_enabled=?, failover_priority=?, updated_at=?
                    WHERE id=?""",
                 (
                     data.get("name", existing["name"]), data.get("kind", existing["kind"]),
                     data.get("base_url", existing.get("base_url")), data.get("model", existing.get("model")),
-                    enc, json.dumps(cfg), is_default, failover_enabled, failover_priority, now, int(provider_id),
+                    enc, ca_enc, json.dumps(cfg), is_default, failover_enabled, failover_priority, now, int(provider_id),
                 ),
             )
 
-            if any(new != existing.get(k) for k, new in (("kind", data.get("kind", existing["kind"])), ("base_url", data.get("base_url", existing.get("base_url"))), ("model", data.get("model", existing.get("model"))))) or api_key or data.get("clear_api_key"):
+            if any(new != existing.get(k) for k, new in (("kind", data.get("kind", existing["kind"])), ("base_url", data.get("base_url", existing.get("base_url"))), ("model", data.get("model", existing.get("model"))))) or api_key or data.get("clear_api_key") or data.get("ca_cert") or data.get("clear_ca_cert"):
                 conn.execute("UPDATE providers SET last_ok_at=NULL, last_error_at=NULL, last_error=NULL, last_latency_ms=NULL WHERE id=?", (int(provider_id),))  # tested with other settings
 
     def set_provider_health(self, provider_id: int, *, ok: bool, error: str | None = None, latency_ms: int | None = None) -> None:
@@ -1384,11 +1414,12 @@ class Store:
         secret = data.get("secret")
         with self.connect() as conn:
             cur = conn.execute(
-                """INSERT INTO connectors(name, kind, config_json, secret_enc, enabled, read_only, status, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO connectors(name, kind, config_json, secret_enc, ca_cert_enc, enabled, read_only, status, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (
                     data["name"], data["kind"], json.dumps(data.get("config") or {}),
                     self.box.encrypt(secret) if secret else None,
+                    self.box.encrypt(data.get("ca_cert")) if data.get("ca_cert") else None,
                     1 if data.get("enabled", True) else 0, 1, "unverified", now, now,
                 ),
             )
@@ -1404,18 +1435,23 @@ class Store:
             enc = self.box.encrypt(data["secret"])
         if data.get("clear_secret"):
             enc = None
+        ca_enc = self.box.encrypt(existing.get("ca_cert")) if existing.get("ca_cert") else None
+        if data.get("ca_cert") not in (None, ""):
+            ca_enc = self.box.encrypt(data["ca_cert"])
+        if data.get("clear_ca_cert"):
+            ca_enc = None
         with self.connect() as conn:
             conn.execute(
-                """UPDATE connectors SET name=?, kind=?, config_json=?, secret_enc=?, enabled=?, read_only=1, status=?, updated_at=?
+                """UPDATE connectors SET name=?, kind=?, config_json=?, secret_enc=?, ca_cert_enc=?, enabled=?, read_only=1, status=?, updated_at=?
                    WHERE id=?""",
                 (
                     data.get("name", existing["name"]), data.get("kind", existing["kind"]),
-                    json.dumps(data.get("config", existing.get("config") or {})), enc,
+                    json.dumps(data.get("config", existing.get("config") or {})), enc, ca_enc,
                     1 if data.get("enabled", existing.get("enabled", True)) else 0,
                     data.get("status", existing.get("status", "unverified")), now, int(connector_id),
                 ),
             )
-            if any(data.get(k) is not None and data[k] != existing.get(k) for k in ("kind", "config", "secret")) or data.get("clear_secret"):
+            if any(data.get(k) is not None and data[k] != existing.get(k) for k in ("kind", "config", "secret")) or data.get("clear_secret") or data.get("ca_cert") or data.get("clear_ca_cert"):
                 conn.execute("UPDATE connectors SET status='unverified', last_error=NULL, last_checked_at=NULL WHERE id=?", (int(connector_id),))
 
     def set_connector_status(self, connector_id: int, status: str, error: str | None = None) -> None:
@@ -1463,13 +1499,14 @@ class Store:
         headers_enc = self.box.encrypt(json.dumps(headers, separators=(",", ":"), ensure_ascii=False)) if headers else None
         with self.connect() as conn:
             cur = conn.execute(
-                """INSERT INTO ti_providers(name, kind, api_key_enc, username_enc, password_enc, headers_enc, config_json, enabled, status, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO ti_providers(name, kind, api_key_enc, username_enc, password_enc, headers_enc, ca_cert_enc, config_json, enabled, status, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     data["name"], data["kind"], self.box.encrypt(api_key) if api_key else None,
                     self.box.encrypt(username) if username else None,
                     self.box.encrypt(password) if password else None,
                     headers_enc,
+                    self.box.encrypt(data.get("ca_cert")) if data.get("ca_cert") else None,
                     json.dumps(data.get("config") or {}), 1 if data.get("enabled", True) else 0,
                     "unverified", now, now,
                 ),
@@ -1501,18 +1538,23 @@ class Store:
             headers_enc = self.box.encrypt(json.dumps(new_headers, separators=(",", ":"), ensure_ascii=False)) if new_headers else None
         if data.get("clear_headers"):
             headers_enc = None
+        ca_enc = self.box.encrypt(existing.get("ca_cert")) if existing.get("ca_cert") else None
+        if data.get("ca_cert") not in (None, ""):
+            ca_enc = self.box.encrypt(data["ca_cert"])
+        if data.get("clear_ca_cert"):
+            ca_enc = None
         with self.connect() as conn:
             conn.execute(
-                """UPDATE ti_providers SET name=?, kind=?, api_key_enc=?, username_enc=?, password_enc=?, headers_enc=?, config_json=?, enabled=?, updated_at=? WHERE id=?""",
+                """UPDATE ti_providers SET name=?, kind=?, api_key_enc=?, username_enc=?, password_enc=?, headers_enc=?, ca_cert_enc=?, config_json=?, enabled=?, updated_at=? WHERE id=?""",
                 (
                     data.get("name", existing["name"]), data.get("kind", existing["kind"]), enc,
-                    username_enc, password_enc, headers_enc,
+                    username_enc, password_enc, headers_enc, ca_enc,
                     json.dumps(data.get("config", existing.get("config") or {})),
                     1 if data.get("enabled", existing.get("enabled", True)) else 0,
                     utcnow(), int(ti_id),
                 ),
             )
-            if any(data.get(k) is not None and data[k] != existing.get(k) for k in ("kind", "config", "api_key", "username", "password", "headers")) or data.get("clear_api_key") or data.get("clear_headers") or data.get("clear_basic_auth"):
+            if any(data.get(k) is not None and data[k] != existing.get(k) for k in ("kind", "config", "api_key", "username", "password", "headers")) or data.get("clear_api_key") or data.get("clear_headers") or data.get("clear_basic_auth") or data.get("ca_cert") or data.get("clear_ca_cert"):
                 conn.execute("UPDATE ti_providers SET status='unverified', last_error=NULL, last_checked_at=NULL WHERE id=?", (int(ti_id),))
 
     def set_ti_status(self, ti_id: int, status: str, error: str | None = None) -> None:
@@ -1541,12 +1583,13 @@ class Store:
         now = utcnow()
         with self.connect() as conn:
             cur = conn.execute(
-                """INSERT INTO mcp_servers(name, transport, command, args_json, url, env_enc, headers_enc, enabled, status, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO mcp_servers(name, transport, command, args_json, url, env_enc, headers_enc, ca_cert_enc, enabled, status, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     data["name"], data.get("transport", "stdio"), data.get("command"), json.dumps(data.get("args") or []),
                     data.get("url"), self.box.encrypt(data.get("env")) if data.get("env") else None,
                     self.box.encrypt(data.get("headers")) if data.get("headers") else None,
+                    self.box.encrypt(data.get("ca_cert")) if data.get("ca_cert") else None,
                     1 if data.get("enabled", True) else 0, "unverified", now, now,
                 ),
             )
@@ -1562,14 +1605,19 @@ class Store:
             env_enc = self.box.encrypt(data["env"]) if data["env"] else None
         if data.get("headers") is not None:
             headers_enc = self.box.encrypt(data["headers"]) if data["headers"] else None
+        ca_enc = self.box.encrypt(existing.get("ca_cert")) if existing.get("ca_cert") else None
+        if data.get("ca_cert") not in (None, ""):
+            ca_enc = self.box.encrypt(data["ca_cert"])
+        if data.get("clear_ca_cert"):
+            ca_enc = None
         with self.connect() as conn:
             conn.execute(
-                """UPDATE mcp_servers SET name=?, transport=?, command=?, args_json=?, url=?, env_enc=?, headers_enc=?, enabled=?, status=?, updated_at=?
+                """UPDATE mcp_servers SET name=?, transport=?, command=?, args_json=?, url=?, env_enc=?, headers_enc=?, ca_cert_enc=?, enabled=?, status=?, updated_at=?
                    WHERE id=?""",
                 (
                     data.get("name", existing["name"]), data.get("transport", existing["transport"]),
                     data.get("command", existing.get("command")), json.dumps(data.get("args", existing.get("args") or [])),
-                    data.get("url", existing.get("url")), env_enc, headers_enc,
+                    data.get("url", existing.get("url")), env_enc, headers_enc, ca_enc,
                     1 if data.get("enabled", existing.get("enabled", True)) else 0,
                     data.get("status", "unverified"), utcnow(), int(server_id),
                 ),
