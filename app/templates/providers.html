@@ -184,7 +184,7 @@
     form.elements.model.placeholder = kindSel.value === 'claude_code' ? 'sonnet, opus, haiku or gateway model ID'
       : (kindSel.value === 'opencode' ? 'provider/model from opencode models' : 'Name of the model');
     document.getElementById('modelHint').textContent = kindSel.value === 'claude_code'
-      ? 'Aliases are suggestions only. Managed or gateway model IDs such as db-cld-opus-4-6 are passed unchanged to the Claude Code CLI.'
+      ? 'Aliases are suggestions only. Managed or gateway model IDs such as db-cld-opus-4-6 are passed unchanged to the selected CLI.'
       : (kindSel.value === 'opencode' ? 'Use provider/model as listed by opencode models.' : '');
     document.getElementById('cliPathHint').textContent = kindSel.value === 'claude_code'
       ? 'Command name or path for the selected provider. Leave blank to use its default command on PATH.'
