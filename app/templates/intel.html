@@ -28,11 +28,12 @@
     <p class="card-state">{% if not x.enabled %}<strong>Switched off, so no lookup uses it.</strong> {% endif %}{% if x.last_checked_at %}{{ 'Failed' if x.status == 'error' else 'Tested' }} {{ x.last_checked_at[:16].replace('T', ' ') }} UTC.{% if x.updated_at and x.updated_at > x.last_checked_at %} Changed since then, so test it again.{% endif %}{% else %}Nobody has tested yet whether it answers.{% endif %}</p>
     {% if no_secret %}<div class="fix"><p>The API key is missing, so this provider cannot answer.</p>{% if may.sources %}<button class="btn btn-sm edit-ti" data-id="{{ x.id }}" data-focus="api_key" type="button">Add key</button>{% endif %}</div>
     {% elif x.last_error %}<div class="fix"><p>{{ x.last_error[:300] }}</p>{% if may.sources %}<button class="btn btn-sm edit-ti" data-id="{{ x.id }}" type="button">Check settings</button>{% endif %}</div>{% endif %}
-    {% if x.has_api_key or x.has_basic_auth or x.has_headers or (x.kind == 'custom_http' and (x.config.base_url or x.config.lookup_url)) %}<div class="kv-list">
+    {% if x.has_api_key or x.has_basic_auth or x.has_headers or x.has_ca_cert or (x.kind == 'custom_http' and (x.config.base_url or x.config.lookup_url)) %}<div class="kv-list">
       {% if x.kind == 'custom_http' and (x.config.lookup_url or x.config.base_url) %}<div><span>Address</span><code>{{ x.config.lookup_url or (x.config.base_url ~ (x.config.lookup_path or '')) }}</code></div>{% endif %}
       {% if x.has_api_key %}<div><span>API key</span><code>{{ x.api_key_masked }}</code></div>{% endif %}
       {% if x.kind == 'custom_http' and x.has_basic_auth %}<div><span>Basic auth</span><span>Stored encrypted</span></div>{% endif %}
       {% if x.has_headers %}<div><span>Extra headers</span><span>Stored encrypted</span></div>{% endif %}
+      {% if x.has_ca_cert %}<div><span>Internal CA</span><span>Configured (encrypted)</span></div>{% endif %}
     </div>{% endif %}
     {% if may.sources %}<div class="card-actions">
       <button class="btn btn-sm{{ ' btn-primary' if x.status != 'connected' and not no_secret }} test-ti" data-id="{{ x.id }}" type="button">{{ 'Test again' if x.last_checked_at else 'Test connection' }}</button>
@@ -90,6 +91,8 @@
         <label class="field" id="tiUsernameField" hidden><span>Basic auth username (optional; encrypted)</span><input name="username" type="password" autocomplete="new-password"></label>
         <label class="field" id="tiPasswordField" hidden><span>Basic auth password (optional; encrypted)</span><input name="password" type="password" autocomplete="new-password"></label>
         <label class="field span-2" id="tiHeadersField" hidden><span>Extra headers (JSON, optional; encrypted) <small>(leave blank when editing to keep existing headers)</small></span><input name="headers_json" type="password" autocomplete="new-password" placeholder='{"X-Tenant": "..."}'></label>
+        <label class="field span-2"><span>Internal CA certificate <small>(optional; .cer, .crt or .pem; encrypted)</small></span><input name="ca_cert_file" type="file" accept=".cer,.crt,.pem,application/x-x509-ca-cert,application/pkix-cert,application/pem-certificate-chain"><small id="tiCaState"></small></label>
+        <label class="check-line span-2" id="tiClearCaLine" hidden><input type="checkbox" name="clear_ca_cert"> <span>Remove stored CA certificate</span></label>
       </div>
       <p class="fineprint" id="tiKindDesc"></p>
       <div id="tiConfigFields" class="field-grid" hidden></div>
@@ -152,6 +155,8 @@
     document.getElementById('tiDialogTitle').textContent = p ? 'Edit provider' : 'Add provider';
     if (p) { form.querySelector('[name="name"]').value = p.name; keepKind(p.kind); kindSel.value = p.kind; form.querySelector('[name="enabled"]').checked = !!p.enabled; }
     else { kindSel.value = ''; form.querySelector('[name="enabled"]').checked = true; }
+    document.getElementById('tiCaState').textContent = p && p.has_ca_cert ? 'A CA certificate is stored encrypted. Choose a new file to replace it.' : 'Use this for an internal provider or TLS proxy signed by your organisation.';
+    document.getElementById('tiClearCaLine').hidden = !(p && p.has_ca_cert);
     syncKind(p); Volk.openDialog('tiDialog');
   }
   document.querySelectorAll('.add-ti').forEach(b => b.addEventListener('click', () => openForm(null)));
@@ -175,6 +180,7 @@
       form.querySelectorAll('[data-ti-config]').forEach(el => { config[el.dataset.tiConfig] = el.value; });
       payload.config = config;
     }
+    try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
     try { if (id) await Volk.api('/api/ti-providers/' + id, 'POST', payload); else await Volk.api('/api/ti-providers', 'POST', payload); Volk.closeDialog('tiDialog'); Volk.toast('Provider saved.', 'ok'); setTimeout(() => location.reload(), 450); }
     catch (err) { errEl.textContent = err.message; errEl.hidden = false; }
   });

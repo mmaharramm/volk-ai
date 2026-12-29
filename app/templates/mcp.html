@@ -44,7 +44,7 @@
       {% endfor %}
     </ul>
     {% endif %}
-    <details class="more"><summary>Connection details</summary><div class="kv-list"><div><span>Type</span><span>{{ 'Local command' if s.transport == 'stdio' else 'HTTP' }}</span></div><div><span>{{ 'Command' if s.transport == 'stdio' else 'Address' }}</span><code>{{ s.command ~ ' ' ~ (s.args|join(' ')) if s.transport == 'stdio' else s.url }}</code></div></div></details>
+    <details class="more"><summary>Connection details</summary><div class="kv-list"><div><span>Type</span><span>{{ 'Local command' if s.transport == 'stdio' else 'HTTP' }}</span></div><div><span>{{ 'Command' if s.transport == 'stdio' else 'Address' }}</span><code>{{ s.command ~ ' ' ~ (s.args|join(' ')) if s.transport == 'stdio' else s.url }}</code></div>{% if s.has_ca_cert %}<div><span>Internal CA</span><span>Configured (encrypted)</span></div>{% endif %}</div></details>
     {% if may_configure %}
     <div class="card-actions">
       {% if tools and not s.last_error %}<button class="btn btn-sm refresh-mcp" data-id="{{ s.id }}" type="button">Check connection and tools</button>{% endif %}
@@ -84,6 +84,8 @@
         <label class="field span-2" id="mcpUrlField" hidden><span>Server URL</span><input name="url" placeholder="https://mcp.internal.example/mcp"></label>
         <label class="field span-2" id="mcpEnvField"><span>Environment variables <small>(JSON object, optional; encrypted)</small></span><textarea name="env" rows="2" placeholder='{"API_TOKEN": "..."}'></textarea></label>
         <label class="field span-2" id="mcpHeadersField" hidden><span>HTTP headers <small>(JSON object, optional; encrypted — e.g. Authorization)</small></span><textarea name="headers" rows="2" placeholder='{"Authorization": "Bearer ..."}'></textarea></label>
+        <label class="field span-2" id="mcpCaField" hidden><span>Internal CA certificate <small>(optional; .cer, .crt or .pem; encrypted)</small></span><input name="ca_cert_file" type="file" accept=".cer,.crt,.pem,application/x-x509-ca-cert,application/pkix-cert,application/pem-certificate-chain"><small id="mcpCaState"></small></label>
+        <label class="check-line span-2" id="mcpClearCaLine" hidden><input type="checkbox" name="clear_ca_cert"> <span>Remove stored CA certificate</span></label>
       </div>
       {% if not auth_required %}<div class="callout" id="mcpLocked">A local command can only be added when people have to sign in. Set <code>VOLK_PASSWORD</code> or create an account with <code>volk user add</code>, and restart Volk. An HTTP server works without this.</div>{% endif %}
       <label class="check-line"><input type="checkbox" name="enabled" checked> <span>Enable server (tools still require explicit allow-listing)</span></label>
@@ -123,6 +125,8 @@
     document.getElementById('mcpCommandField').hidden = isHttp;
     document.getElementById('mcpArgsField').hidden = isHttp;
     document.getElementById('mcpEnvField').hidden = isHttp;
+    document.getElementById('mcpCaField').hidden = !isHttp;
+    if (!isHttp) document.getElementById('mcpClearCaLine').hidden = true;
     const locked = document.getElementById('mcpLocked'); if (locked) { locked.hidden = isHttp; form.querySelector('button[type="submit"]').disabled = !isHttp; }
   }
   transport.addEventListener('change', syncTransport);
@@ -134,6 +138,8 @@
     // Never prefill secrets. Make it clear blank keeps existing.
     form.querySelector('[name="env"]').value = ''; form.querySelector('[name="env"]').placeholder = s && s.has_env ? 'Secrets stored — leave blank to keep unchanged' : '{"API_TOKEN": "..."}';
     form.querySelector('[name="headers"]').value = ''; form.querySelector('[name="headers"]').placeholder = s && s.has_headers ? 'Headers stored — leave blank to keep unchanged' : '{"Authorization": "Bearer ..."}';
+    document.getElementById('mcpCaState').textContent = s && s.has_ca_cert ? 'A CA certificate is stored encrypted. Choose a new file to replace it.' : 'Use this for an internal MCP server or TLS proxy signed by your organisation.';
+    document.getElementById('mcpClearCaLine').hidden = !(s && s.has_ca_cert);
     syncTransport(); Volk.openDialog('mcpDialog');
   }
   document.querySelectorAll('.add-mcp').forEach(b => b.addEventListener('click', () => openForm(null)));
@@ -179,6 +185,7 @@
     for (const k of ['env', 'headers']) {
       const raw = (fd.get(k) || '').trim(); if (raw) { try { const obj = JSON.parse(raw); if (typeof obj !== 'object' || Array.isArray(obj)) throw new Error(); payload[k] = obj; } catch { errEl.textContent = k + ' must be a JSON object, e.g. {"Authorization": "Bearer ..."}'; errEl.hidden = false; return; } }
     }
+    try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
     const submit = form.querySelector('button[type="submit"]'); submit.disabled = true; submit.textContent = 'Saving…';
     try {
       if (id) { await Volk.api('/api/mcp-servers/' + id, 'POST', payload); Volk.closeDialog('mcpDialog'); Volk.toast('MCP server saved. Check the connection to load its tools again.', 'ok'); setTimeout(() => location.reload(), 500); }

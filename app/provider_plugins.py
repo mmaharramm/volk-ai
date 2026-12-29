@@ -16,6 +16,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from . import tls
+
 PLUGIN_KINDS = ("claude_code", "opencode")
 DEFAULT_CLAUDE_MODEL = "sonnet"
 CLAUDE_MODELS = ("sonnet", "opus", "haiku")
@@ -27,7 +29,9 @@ _MAX_OUTPUT = 4 * 1024 * 1024
 
 _BASE_ENV = (
     "HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
-    "TERM", "NO_COLOR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "TERM", "NO_COLOR", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
 )
 _PLUGIN_ENV = {
@@ -74,6 +78,17 @@ def _env(kind: str) -> dict[str, str]:
     return env
 
 
+def _ca_cert_from_config(config: Any) -> str:
+    if not isinstance(config, dict):
+        return ""
+    if config.get("ca_cert"):
+        return str(config["ca_cert"])
+    inner = config.get("config")
+    if isinstance(inner, dict) and inner.get("_ca_cert"):
+        return str(inner["_ca_cert"])
+    return ""
+
+
 def _cli_path(cfg: dict[str, Any], default: str) -> str:
     raw = str(_config(cfg).get("cli_path") or default).strip()
     if not raw or len(raw) > 300 or any(ch in raw for ch in ("\x00", "\n", "\r")):
@@ -109,11 +124,14 @@ def _run(kind: str, argv: list[str], *, config: dict[str, Any], timeout: float |
          input_text: str | None = None, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
     label = _kind_label(kind)
     try:
-        proc = subprocess.run(
-            argv, input=input_text, text=True, capture_output=True,
-            timeout=timeout if timeout is not None else _timeout(config),
-            cwd=cwd, env=_env(kind), shell=False,
-        )
+        with tls.plugin_ca_env(_ca_cert_from_config(config)) as ca_env:
+            env = _env(kind)
+            env.update(ca_env)
+            proc = subprocess.run(
+                argv, input=input_text, text=True, capture_output=True,
+                timeout=timeout if timeout is not None else _timeout(config),
+                cwd=cwd, env=env, shell=False,
+            )
     except FileNotFoundError as exc:
         raise PluginError(_not_found(kind)) from exc
     except subprocess.TimeoutExpired as exc:
@@ -281,9 +299,9 @@ def _probe_result(kind: str, *, available: bool, ready: bool, version: str = "",
     }
 
 
-def _probe_version(cli: str, kind: str) -> str:
+def _probe_version(cli: str, kind: str, config: dict[str, Any] | None = None) -> str:
     try:
-        proc = _run(kind, [cli, "--version"], config={}, timeout=10, cwd=tempfile.gettempdir())
+        proc = _run(kind, [cli, "--version"], config=config or {}, timeout=10, cwd=tempfile.gettempdir())
     except PluginError:
         return ""
     if proc.returncode != 0:
@@ -300,9 +318,9 @@ def probe_claude_code(config: dict[str, Any] | None = None, base_url: str = "") 
         return _probe_result("claude_code", available=False, ready=False, models=list(CLAUDE_MODELS), message=str(exc))
     if not cli:
         return _probe_result("claude_code", available=False, ready=False, models=list(CLAUDE_MODELS), message=_not_found("claude_code"))
-    version = _probe_version(cli, "claude_code")
+    version = _probe_version(cli, "claude_code", cfg)
     try:
-        proc = _run("claude_code", [cli, "auth", "status"], config={}, timeout=15, cwd=tempfile.gettempdir())
+        proc = _run("claude_code", [cli, "auth", "status"], config=cfg, timeout=15, cwd=tempfile.gettempdir())
         data = _parse_json(proc.stdout) if proc.returncode == 0 else None
     except PluginError as exc:
         return _probe_result("claude_code", available=True, ready=False, version=version, models=list(CLAUDE_MODELS), message=str(exc))
@@ -343,14 +361,14 @@ def probe_opencode(config: dict[str, Any] | None = None, base_url: str = "") -> 
         return _probe_result("opencode", available=False, ready=False, message=str(exc))
     if not cli:
         return _probe_result("opencode", available=False, ready=False, message=_not_found("opencode"))
-    version = _probe_version(cli, "opencode")
+    version = _probe_version(cli, "opencode", cfg)
     try:
         server = _opencode_server(cfg) if cfg.get("base_url") else ""
     except PluginError as exc:
         return _probe_result("opencode", available=True, ready=False, version=version, message=str(exc))
     argv = [cli] + (["--server", server] if server else []) + ["models"]
     try:
-        proc = _run("opencode", argv, config={}, timeout=20, cwd=tempfile.gettempdir())
+        proc = _run("opencode", argv, config=cfg, timeout=20, cwd=tempfile.gettempdir())
     except PluginError as exc:
         return _probe_result("opencode", available=True, ready=False, version=version, message=str(exc))
     if proc.returncode != 0:

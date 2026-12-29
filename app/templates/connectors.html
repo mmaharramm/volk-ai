@@ -30,6 +30,7 @@
     {% elif x.last_error %}<div class="fix"><p>{{ x.last_error[:300] }}</p>{% if may.sources %}<button class="btn btn-sm edit-connector" data-id="{{ x.id }}" type="button">Check settings</button>{% endif %}</div>{% endif %}
     <div class="kv-list">
       <div><span>Access</span><span>Read-only</span></div>
+      {% if x.has_ca_cert %}<div><span>Internal CA</span><span>Configured (encrypted)</span></div>{% endif %}
       {% if x.config.base_url %}<div><span>Address</span><code>{{ x.config.base_url }}</code></div>{% endif %}
       {% if x.config.repository %}<div><span>View / repository</span><code>{{ x.config.repository }}</code></div>{% endif %}
       {% if x.config.index %}<div><span>Index</span><code>{{ x.config.index }}</code></div>{% endif %}
@@ -62,6 +63,10 @@
       <div id="connectorConfigFields" class="field-grid"></div>
       <div id="connectorSecretFields" class="field-grid"></div>
       <p class="fineprint" id="connectorSecretHint"></p>
+      <div class="field-grid">
+        <label class="field span-2"><span>Internal CA certificate <small>(optional; .cer, .crt or .pem; encrypted)</small></span><input name="ca_cert_file" type="file" accept=".cer,.crt,.pem,application/x-x509-ca-cert,application/pkix-cert,application/pem-certificate-chain"><small id="connectorCaState"></small></label>
+        <label class="check-line span-2" id="connectorClearCaLine" hidden><input type="checkbox" name="clear_ca_cert"> <span>Remove stored CA certificate</span></label>
+      </div>
       <label class="check-line"><input type="checkbox" name="enabled" checked> <span>Enabled for AI runs and manual queries</span></label>
       </div>
       <div class="form-actions"><button type="button" class="btn" data-close-dialog>Cancel</button><button type="submit" class="btn btn-primary">Save data source</button></div>
@@ -135,6 +140,8 @@
     if (c) keepKind(c.kind);
     kindSel.value = c ? c.kind : '';
     form.querySelector('[name="enabled"]').checked = c ? !!c.enabled : true;
+    document.getElementById('connectorCaState').textContent = c && c.has_ca_cert ? 'A CA certificate is stored encrypted. Choose a new file to replace it.' : 'Use this for an internal service or TLS proxy signed by your organisation.';
+    document.getElementById('connectorClearCaLine').hidden = !(c && c.has_ca_cert);
     renderFields(kindSel.value, c);
     window.Volk.openDialog('connectorDialog');
   }
@@ -157,6 +164,7 @@
     const secret = {}; form.querySelectorAll('[data-secret]').forEach(el => { if (el.value) secret[el.dataset.secret] = el.value; });
     const payload = { name: form.querySelector('[name="name"]').value || '', kind: kindSel.value, enabled: form.querySelector('[name="enabled"]').checked, config };
     if (Object.keys(secret).length) payload.secret = secret;
+    try { Object.assign(payload, await Volk.caFromForm(form)); } catch (err) { errEl.textContent = err.message; errEl.hidden = false; return; }
     try {
       if (id) await Volk.api('/api/connectors/' + id, 'POST', payload); else await Volk.api('/api/connectors', 'POST', payload);
       Volk.closeDialog('connectorDialog'); Volk.toast('Data source saved.', 'ok'); setTimeout(() => location.reload(), 450);

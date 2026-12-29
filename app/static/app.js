@@ -564,6 +564,25 @@
     const box = document.getElementById(id), all = () => Array.from(box.querySelectorAll('input[type=radio]'));
     return { get value() { return (all().find(r => r.checked) || {}).value || ''; }, set value(v) { all().forEach(r => { r.checked = r.value === v; }); }, addEventListener: (t, f) => box.addEventListener(t, f) };
   };
+  window.Volk.fileBase64 = function (input) {
+    return new Promise((resolve, reject) => {
+      const file = input && input.files && input.files[0];
+      if (!file) { resolve(''); return; }
+      if (file.size > 256 * 1024) { reject(new Error('The CA certificate file is larger than 256 KB.')); return; }
+      const reader = new FileReader();
+      reader.onload = () => { const text = String(reader.result || ''); const comma = text.indexOf(','); resolve(comma >= 0 ? text.slice(comma + 1) : text); };
+      reader.onerror = () => reject(new Error('Could not read the CA certificate file.'));
+      reader.readAsDataURL(file);
+    });
+  };
+  window.Volk.caFromForm = async function (form) {
+    const fileInput = form.querySelector('input[name="ca_cert_file"]');
+    const clear = form.querySelector('input[name="clear_ca_cert"]');
+    const out = {};
+    if (fileInput && fileInput.files && fileInput.files[0]) out.ca_cert = await window.Volk.fileBase64(fileInput);
+    if (clear && clear.checked) out.clear_ca_cert = true;
+    return out;
+  };
   window.Volk.words = words;
   window.Volk.stages = { plan: 'Plan', analyse: 'Analyse', follow_up: 'Follow-up searches', challenge: 'Challenge the result', report: 'Write report', ask: 'Answer a question', tell: 'Intake follow-up' };
   window.Volk.auditRow = function (e, withObject) {

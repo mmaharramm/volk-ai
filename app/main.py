@@ -135,6 +135,7 @@ from .services import (
 )
 from .ti import TI_KINDS, TIError, TIProvider, TIPolicyError, supports_collections, test_ti_provider
 from .ti_policy import get_ti_policy_from_store, normalize_owned_domains, prepare_indicator
+from .tls import CACertError, normalise_ca_cert
 from .workflow import AI_PAUSED, ai_paused, no_model, Workflow, WorkflowError
 
 ROOT = Path(__file__).resolve().parent
@@ -209,6 +210,16 @@ class SecretInText(Exception):
 
 def _err(message: str, status: int = 400, code: str = "") -> JSONResponse:
     return JSONResponse({"error": message, **({"code": code} if code else {})}, status_code=status)
+
+
+def _ca_input(body: dict[str, Any]) -> tuple[str | None, str | None]:
+    raw = body.get("ca_cert")
+    if raw in (None, ""):
+        return None, None
+    try:
+        return normalise_ca_cert(raw), None
+    except CACertError as exc:
+        return None, str(exc)
 
 
 def _refused(exc: ServiceError) -> JSONResponse:
@@ -1403,9 +1414,9 @@ def create_app(store: Store | None = None) -> FastAPI:
         cfg: dict[str, Any] = {}
         base_url = ""
         if provider_id is not None:
-            existing = store.get_provider(provider_id)
+            existing = store.get_provider(provider_id, include_secret=True)
             if existing and existing.get("kind") in PLUGIN_KINDS:
-                cfg = existing.get("config") or {}
+                cfg = {**(existing.get("config") or {}), "_ca_cert": existing.get("ca_cert") or ""}
                 base_url = existing.get("base_url") or ""
                 if not kind:
                     kind = existing["kind"]
@@ -1434,9 +1445,12 @@ def create_app(store: Store | None = None) -> FastAPI:
         base_url = str(body.get("base_url") or "").strip()[:300] or None
         if kind == "claude_code":
             base_url = None
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
         api_key = None if kind in PLUGIN_KINDS else (str(body.get("api_key") or "").strip() or None)
-        pid = store.add_provider({"name": name[:80], "kind": kind, "base_url": base_url, "model": str(body.get("model") or PROVIDER_KINDS[kind]["default_model"]).strip()[:120], "api_key": api_key, "config": cfg, "is_default": bool(body.get("is_default")), "failover_enabled": bool(body.get("failover_enabled")), "failover_priority": fprio})
-        store.audit(current_actor.get(), "provider.added", "provider", str(pid), {"name": name, "kind": kind, "failover_enabled": bool(body.get("failover_enabled"))})
+        pid = store.add_provider({"name": name[:80], "kind": kind, "base_url": base_url, "model": str(body.get("model") or PROVIDER_KINDS[kind]["default_model"]).strip()[:120], "api_key": api_key, "ca_cert": ca_cert, "config": cfg, "is_default": bool(body.get("is_default")), "failover_enabled": bool(body.get("failover_enabled")), "failover_priority": fprio})
+        store.audit(current_actor.get(), "provider.added", "provider", str(pid), {"name": name, "kind": kind, "failover_enabled": bool(body.get("failover_enabled")), "ca_cert": bool(ca_cert)})
         return {"ok": True, "id": pid}
 
     @app.post("/api/providers/{provider_id}")
@@ -1471,8 +1485,15 @@ def create_app(store: Store | None = None) -> FastAPI:
             if fprio < 0 or fprio > 1000:
                 return _err("failover_priority must be an integer between 0 and 1000.", 400)
             patch["failover_priority"] = fprio
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
+        if ca_cert:
+            patch["ca_cert"] = ca_cert
+        if body.get("clear_ca_cert"):
+            patch["clear_ca_cert"] = True
         store.update_provider(provider_id, patch)
-        store.audit(current_actor.get(), "provider.updated", "provider", str(provider_id), {"name": patch["name"], "kind": kind})
+        store.audit(current_actor.get(), "provider.updated", "provider", str(provider_id), {"name": patch["name"], "kind": kind, "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
         return {"ok": True}
 
     @app.post("/api/providers/{provider_id}/test")
@@ -1521,8 +1542,11 @@ def create_app(store: Store | None = None) -> FastAPI:
             return _err(err, 400)
         if headers:
             secret["headers_json"] = json.dumps(headers, separators=(",", ":"), ensure_ascii=False)
-        cid = store.add_connector({"name": name[:80], "kind": kind, "config": config, "secret": secret or None, "enabled": bool(body.get("enabled", True))})
-        store.audit(current_actor.get(), "connector.added", "connector", str(cid), {"name": name, "kind": kind})
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
+        cid = store.add_connector({"name": name[:80], "kind": kind, "config": config, "secret": secret or None, "ca_cert": ca_cert, "enabled": bool(body.get("enabled", True))})
+        store.audit(current_actor.get(), "connector.added", "connector", str(cid), {"name": name, "kind": kind, "ca_cert": bool(ca_cert)})
         return {"ok": True, "id": cid}
 
     @app.post("/api/connectors/{connector_id}")
@@ -1559,9 +1583,16 @@ def create_app(store: Store | None = None) -> FastAPI:
             patch["secret"] = merged_secret
         if body.get("clear_secret"):
             patch["clear_secret"] = True
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
+        if ca_cert:
+            patch["ca_cert"] = ca_cert
+        if body.get("clear_ca_cert"):
+            patch["clear_ca_cert"] = True
         # read_only cannot be changed: store.update_connector always forces read_only=1.
         store.update_connector(connector_id, patch)
-        store.audit(current_actor.get(), "connector.updated", "connector", str(connector_id), {"name": patch["name"], "kind": kind})
+        store.audit(current_actor.get(), "connector.updated", "connector", str(connector_id), {"name": patch["name"], "kind": kind, "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
         return {"ok": True}
 
     @app.post("/api/connectors/{connector_id}/test")
@@ -1625,10 +1656,13 @@ def create_app(store: Store | None = None) -> FastAPI:
         password = str(raw_password) if raw_password not in (None, "") else None
         if password is not None:
             password = password[:2000] or None
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
         tid = store.add_ti_provider({"name": name[:80], "kind": kind, "api_key": str(body.get("api_key") or "").strip() or None,
-                                     "username": username, "password": password, "headers": headers or {}, "config": config,
+                                     "username": username, "password": password, "headers": headers or {}, "ca_cert": ca_cert, "config": config,
                                      "enabled": bool(body.get("enabled", True))})
-        store.audit(current_actor.get(), "ti_provider.added", "ti_provider", str(tid), {"name": name, "kind": kind})
+        store.audit(current_actor.get(), "ti_provider.added", "ti_provider", str(tid), {"name": name, "kind": kind, "ca_cert": bool(ca_cert)})
         return {"ok": True, "id": tid}
 
     @app.post("/api/ti-providers/{ti_id}")
@@ -1670,8 +1704,15 @@ def create_app(store: Store | None = None) -> FastAPI:
             patch["password"] = str(raw_password)[:2000]
         if body.get("clear_basic_auth"):
             patch["clear_basic_auth"] = True
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
+        if ca_cert:
+            patch["ca_cert"] = ca_cert
+        if body.get("clear_ca_cert"):
+            patch["clear_ca_cert"] = True
         store.update_ti_provider(ti_id, patch)
-        store.audit(current_actor.get(), "ti_provider.updated", "ti_provider", str(ti_id), {"name": patch["name"], "kind": kind})
+        store.audit(current_actor.get(), "ti_provider.updated", "ti_provider", str(ti_id), {"name": patch["name"], "kind": kind, "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
         return {"ok": True}
 
     @app.post("/api/ti-providers/{ti_id}/test")
@@ -1762,12 +1803,15 @@ def create_app(store: Store | None = None) -> FastAPI:
             return _err("Command is required for a stdio MCP server.")
         if transport != "stdio" and not str(body.get("url") or "").strip():
             return _err("URL is required for an HTTP, SSE or streamable-http MCP server.")
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
         sid = store.add_mcp_server({
             "name": name[:80], "transport": transport, "command": str(body.get("command") or "").strip()[:500] or None,
             "args": _clean_args(body.get("args")), "url": str(body.get("url") or "").strip()[:1000] or None,
             "env": _clean_str_map(body.get("env")) if isinstance(body.get("env"), dict) else {},
             "headers": _clean_str_map(body.get("headers")) if isinstance(body.get("headers"), dict) else {},
-            "enabled": bool(body.get("enabled", True)),
+            "ca_cert": ca_cert, "enabled": bool(body.get("enabled", True)),
         })
         # Discover tools now; failure is reported, server remains saved for editing.
         cfg = store.get_mcp_server(sid, include_secret=True)
@@ -1780,7 +1824,7 @@ def create_app(store: Store | None = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001
             store.set_mcp_status(sid, "error", str(exc)[:500])
             err = str(exc)
-        store.audit(current_actor.get(), "mcp_server.added", "mcp_server", str(sid), {"name": name, "transport": transport, "error": err})
+        store.audit(current_actor.get(), "mcp_server.added", "mcp_server", str(sid), {"name": name, "transport": transport, "error": err, "ca_cert": bool(ca_cert)})
         if err:
             return {"ok": False, "id": sid, "error": f"Server saved, but tool discovery failed: {err}"}
         return {"ok": True, "id": sid, "tools": len(store.list_mcp_tools(server_id=sid))}
@@ -1808,8 +1852,15 @@ def create_app(store: Store | None = None) -> FastAPI:
             patch["env"] = _clean_str_map(body["env"])
         if isinstance(body.get("headers"), dict):
             patch["headers"] = _clean_str_map(body["headers"])
+        ca_cert, ca_err = _ca_input(body)
+        if ca_err:
+            return _err(ca_err, 400)
+        if ca_cert:
+            patch["ca_cert"] = ca_cert
+        if body.get("clear_ca_cert"):
+            patch["clear_ca_cert"] = True
         store.update_mcp_server(server_id, patch)
-        store.audit(current_actor.get(), "mcp_server.updated", "mcp_server", str(server_id), {"name": patch["name"]})
+        store.audit(current_actor.get(), "mcp_server.updated", "mcp_server", str(server_id), {"name": patch["name"], "ca_cert_updated": bool(ca_cert or body.get("clear_ca_cert"))})
         return {"ok": True}
 
     @app.delete("/api/mcp-servers/{server_id}")

@@ -2,6 +2,16 @@
 
 All connectors are read-only. A connector exposes only `test()` and `run_query()`. Never add a write method; see `docs/SECURITY.md`.
 
+## Internal CA certificates (.cer / .crt / .pem)
+
+Each AI model provider, data source connector, threat-intelligence provider and HTTP MCP server has an optional **Internal CA certificate** field in its add/edit form. Upload the organization's internal root or intermediate CA certificate when Volk connects to an internal gateway or a TLS-inspecting proxy.
+
+- Accepted files: DER `.cer` / `.crt`, PEM `.cer` / `.crt` / `.pem`, or a PEM bundle of up to 20 certificates (256 KB maximum). Private keys are refused.
+- The certificate is normalised to PEM, stored encrypted like other credentials, never returned by list APIs or rendered back into pages, and shown only as "Configured (encrypted)". The audit log records only whether a certificate was added/changed/cleared, not the certificate.
+- Each integration trusts the normal public roots plus its own uploaded CA; it does not replace the base trust store. `verify_tls=false` still disables verification and remains an isolated-lab-only option.
+- The Claude Code and OpenCode subscription adapters write a temporary CA file for the subprocess, set `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`, and remove the files after the call. Proxy variables from Volk's process environment (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, lower-case variants) and `NODE_EXTRA_CA_CERTS` are passed through to those CLIs; Volk API keys and other secrets are still filtered out.
+- Without a per-integration certificate, HTTPX still honors the process-wide `SSL_CERT_FILE` / `SSL_CERT_DIR` fallback described in [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ## Verify a connector before relying on it
 
 Built-in connectors are tested against mocked HTTP fixtures, not against a live tenant. Before trusting a new data source or threat-intelligence provider, verify it for about an hour in a dedicated workspace. Use a test tenant or one test machine. Volk only reads, but queries can cost money or use up a shared quota.

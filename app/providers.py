@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import provider_plugins
+from . import provider_plugins, tls
 
 DEFAULT_BASE_URLS = {
     "anthropic": "https://api.anthropic.com",
@@ -80,7 +80,9 @@ class LLMProvider:
         self.model = cfg.get("model") or PROVIDER_KINDS.get(self.kind, {}).get("default_model", "")
         self.base_url = (cfg.get("base_url") or DEFAULT_BASE_URLS.get(self.kind, "")).rstrip("/")
         self.api_key = cfg.get("api_key") or ""
+        self.ca_cert = cfg.get("ca_cert") or ""
         self.config = cfg.get("config") or {}
+        self._tls_verify = tls.verify_for(self.ca_cert)
         self.timeout = float(self.config.get("timeout_seconds") or 300)
         self.temperature = float(self.config.get("temperature") if self.config.get("temperature") is not None else 0.1)
         self.max_tokens = int(self.config.get("max_tokens") or 4096)
@@ -111,7 +113,7 @@ class LLMProvider:
         """POST with a short wait when the service is busy."""
         for attempt in range(3):
             try:
-                resp = httpx.post(url, json=body, headers=headers, timeout=self.timeout)
+                resp = httpx.post(url, json=body, headers=headers, timeout=self.timeout, verify=self._tls_verify)
             except httpx.HTTPError as exc:
                 raise ProviderError(f"{who} request failed: {exc or type(exc).__name__}") from exc
             if resp.status_code not in (429, 500, 502, 503, 529) or attempt == 2:
@@ -185,7 +187,7 @@ class LLMProvider:
         if self.config.get("context_tokens"):
             return int(self.config["context_tokens"])
         try:
-            info = httpx.post(f"{self.base_url}/api/show", json={"model": self.model}, timeout=10).json().get("model_info") or {}
+            info = httpx.post(f"{self.base_url}/api/show", json={"model": self.model}, timeout=10, verify=self._tls_verify).json().get("model_info") or {}
             return next((int(v) for k, v in info.items() if k.endswith(".context_length")), None)
         except Exception:  # noqa: BLE001 - only a safety check; the request itself reports real errors
             return None
